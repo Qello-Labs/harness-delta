@@ -299,7 +299,7 @@ const plistOptions = z.strictObject({
 	repoRoot: xmlPath,
 	outDir: xmlPath,
 	stateDb: xmlPath,
-	anchorFile: xmlPath,
+	anchorFile: xmlPath.optional(),
 	standardOutPath: xmlPath,
 	standardErrorPath: xmlPath,
 	baselinePath: xmlPath.optional(),
@@ -323,10 +323,12 @@ function validateLaunchdLogPaths(options, entryPath) {
 	const reserved = [
 		dirname(resolve(options.stateDb)),
 		resolve(options.outDir),
-		resolve(options.anchorFile),
 		resolve(options.nodePath),
 		entryPath,
 	];
+	if (options.anchorFile !== undefined) {
+		reserved.push(resolve(options.anchorFile));
+	}
 	if (options.baselinePath) reserved.push(resolve(options.baselinePath));
 	const overlaps = (a, b) =>
 		localPathContains(a, b) || localPathContains(b, a);
@@ -368,11 +370,9 @@ export function renderLaunchdPlist(options) {
 		outDir,
 		"--state-db",
 		stateDb,
-		"--anchor-file",
-		anchorFile,
-		"--retain-observations",
-		String(retainObservations),
 	];
+	if (anchorFile !== undefined) args.push("--anchor-file", anchorFile);
+	args.push("--retain-observations", String(retainObservations));
 	if (baselinePath) args.push("--baseline", baselinePath);
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

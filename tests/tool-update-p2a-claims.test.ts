@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -187,7 +188,7 @@ function readyR3() {
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(process.cwd(), 'node_modules', '.p2a-claims-'));
+  dir = mkdtempSync(join(realpathSync(tmpdir()), 'p2a-claims-'));
   mkdirSync(join(dir, 'review'));
   clock = createFakeClock('2026-01-31T12:00:00Z');
   sink = createFakeGitHubSink({ clock, destination });

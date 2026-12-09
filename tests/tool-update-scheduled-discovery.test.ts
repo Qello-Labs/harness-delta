@@ -432,17 +432,21 @@ test('retention keeps newest by time and descending filename, all detected prove
   });
 });
 
-const plist = {
+const anchoredPlist = {
   label: 'example.tool-discovery',
   product: 'claude_code',
   nodePath: '/example/bin/node',
   repoRoot: '/example/r&e<p>o',
   outDir: '/example/out',
   stateDb: '/example/state/discovery.db',
-  anchorFile: '/example/anchor/events.jsonl',
   standardOutPath: '/example/logs/results & failures.jsonl',
   standardErrorPath: `/example/logs/'errors".log`,
   baselinePath: `/example/'review".json`
+} as const;
+
+const plist = {
+  ...anchoredPlist,
+  anchorFile: '/example/anchor/events.jsonl'
 } as const;
 
 test('launchd rendering is deterministic, daily, non-restarting and uses escaped direct Node arguments', () => {
@@ -461,12 +465,40 @@ test('launchd rendering is deterministic, daily, non-restarting and uses escaped
   expect(xml).toMatch(
     /<key>ProgramArguments<\/key>\s*<array>\s*<string>\/example\/bin\/node<\/string>\s*<string>\/example\/r&amp;e&lt;p&gt;o\/scripts\/tool-update-command.mjs<\/string>\s*<string>scheduled-discover<\/string>/
   );
+  expect(xml).toMatch(/<string>--anchor-file<\/string>\s*<string>\/example\/anchor\/events\.jsonl<\/string>/);
   expect(xml).toContain('<string>/example/&apos;review&quot;.json</string>');
   expect(xml).toContain('<key>RunAtLoad</key><false/>');
   expect(xml).toContain('<key>ProcessType</key><string>Background</string>');
   expect(xml).toMatch(/<key>StandardOutPath<\/key>\s*<string>\/example\/logs\/results &amp; failures\.jsonl<\/string>/);
   expect(xml).toMatch(/<key>StandardErrorPath<\/key>\s*<string>\/example\/logs\/&apos;errors&quot;\.log<\/string>/);
   expect(xml).not.toMatch(/KeepAlive|npm|launchctl/);
+});
+
+test('launchd renders an anchored-mode plist without a local anchor argument', () => {
+  const xml = renderLaunchdPlist(anchoredPlist);
+
+  expect(xml).toMatch(/^<\?xml[^>]*\?>[\s\S]*<plist version="1\.0">\s*<dict>[\s\S]*<\/dict>\s*<\/plist>\n$/);
+  expect(xml).toMatch(/<string>--state-db<\/string>\s*<string>\/example\/state\/discovery\.db<\/string>\s*<string>--retain-observations<\/string>/);
+  expect(xml).not.toContain('--anchor-file');
+  if (process.platform === 'darwin') {
+    const lint = spawnSync('/usr/bin/plutil', ['-lint', '--', '-'], {
+      input: xml,
+      encoding: 'utf8',
+      timeout: 5_000
+    });
+    if (lint.error) throw lint.error;
+    expect(lint.status, lint.stdout + lint.stderr).toBe(0);
+  }
+});
+
+test.each([
+  { outDir: 'relative' },
+  { standardOutPath: '/example/logs/invalid\npath' },
+  { standardOutPath: '/example/state/scheduled.log' },
+  { standardErrorPath: '/example/logs/../OUT/observations/result.log' },
+  { standardErrorPath: anchoredPlist.standardOutPath }
+])('launchd rejects unsafe or overlapping anchored-mode paths: %j', invalid => {
+  expect(() => renderLaunchdPlist({ ...anchoredPlist, ...invalid })).toThrow('invalid_arguments');
 });
 
 test.each([
