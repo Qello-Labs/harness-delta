@@ -32,8 +32,9 @@ send fixed read requests to official endpoints, with no
 caller-supplied URL parameters. An explicitly supplied GitHub token is used only
 in request headers and is never retained in records.
 
-The local wrapper allows only `discover`, `assess`, `scheduled-discover`, and
-`verify-event-log`. It prints one JSON line to stdout and nothing to stderr.
+The local wrapper allows only `discover`, `assess`, `scheduled-discover`,
+`verify-event-log`, `notify-ops`, and `confirm-ops-test`. It prints one JSON line
+to stdout and nothing to stderr.
 With npm, use `npm run --silent` for this guarantee. Without `--silent`, npm
 prints its own banner and failure lines that can include local arguments or paths.
 
@@ -226,6 +227,39 @@ before an event is written. The renderer neither installs nor loads the job,
 and the job does not run on load or restart on failure. Scheduling makes no
 external writes, sends no notifications, uses no remote anchoring, runs no
 vendor binary, and makes no support or admission claim.
+
+## Send an ops notification
+
+Use an explicitly supplied private destination JSON file (`$dest`) with the
+pinned repository and issue IDs and the human approver's ID and login. Use
+`HARNESS_DELTA_OPS_GITHUB_TOKEN`, an installation token from the dedicated GitHub
+App with minimal `issues: write` permission on the private ops repository.
+These commands do not read `GITHUB_TOKEN`, `HARNESS_DELTA_GITHUB_TOKEN`, or `gh`
+configuration.
+
+```sh
+npm run --silent tool-update:notify-ops -- --destination "$dest" --card "$card"
+node scripts/tool-update-command.mjs confirm-ops-test --destination "$dest" \
+  --task-id "$task_id" --task-nonce "$task_nonce" --issued-at "$issued_at"
+```
+
+Before writing, `notify-ops` checks the repository's numeric ID and private
+visibility, the numeric ID of the open non-PR issue, and the exact outgoing
+UTF-8 bytes. It verifies or adds the pinned human assignee and mentions them
+for GitHub Mobile delivery. The strict `discovery_notice` and `delivery_test_task`
+cards allow only bounded IDs, enums, counts, digests, versions, dates, and
+fixed text. Diffs, paths, free text, secrets, and approval commands are refused.
+
+To record observed delivery, the approver checks the test card on their phone
+and replies exactly `/done <task_id> <task_nonce>`. `confirm-ops-test` reads the
+issue directly and accepts only a matching, unedited comment from the pinned
+human at or after the task was issued. A secret-shaped comment sets the local
+`secret_incident_detected` flag without printing the comment or echoing it
+remotely. Synthetic confirmation is not evidence of a real phone notification.
+
+These commands are notifications only. The operational store stays in local
+anchoring mode. They publish no authority-bearing events or anchors, start no
+runs, and make no support or admission claim.
 
 ## Assess a candidate
 
@@ -828,6 +862,14 @@ local paths are never printed.
 | 2 | `difference_judgment_conflict` | Different judgments reference the same job |
 | 2 | `promotion_identity_mismatch`, `promotion_mapping_conflict`, `promotion_lineage_invalid` | Promotion inputs disagree on identity, mapping or predecessor lineage |
 | 2 | `source_snapshot_unavailable`, `source_scope_changed`, `source_drift`, `observation_mismatch` | Source projection failed, reviewed scope changed, or inputs don't belong together |
+| 0 | `notification_delivered` | The private issue accepted the projected notification comment |
+| 0 | `delivery_confirmed` | The pinned human posted a valid delivery-test reply |
+| 2 | `delivery_pending` | No valid delivery-test reply was found |
+| 2 | `invalid_destination` | The destination record was rejected |
+| 2 | `destination_not_private`, `destination_drift` | The destination is not private or no longer matches the pins |
+| 2 | `projection_rejected` | The card, exact bytes, or delivery-test input failed projection |
+| 2 | `auth_token_invalid` | The dedicated ops token is absent or malformed |
+| 2 | `delivery_failed` | A bounded GitHub request or response failed validation |
 | 2 | `internal_error` | Unexpected local failure; no raw exception is printed |
 
 For `discover`, an ahead baseline appears as `baseline_ahead` in the failure
