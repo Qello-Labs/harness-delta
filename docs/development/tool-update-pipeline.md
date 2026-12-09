@@ -878,6 +878,41 @@ command returns `baseline_ahead` directly.
 
 Fix the cause and run again. Don't edit records by hand.
 
+## P2a offline control plane
+
+P2a uses an isolated synthetic SQLite WAL store in anchored mode, a fake clock
+and GitHub sink, and injected run and herdr dispatchers. It is not connected to
+the operational discovery or notification commands. The operational store stays
+untouched in local mode.
+
+The D7 principal layout targets macOS arm64 (`Mac16,10`). `hd-policy` owns the
+store and the read-only GitHub port. `hd-delivery` holds the write port and
+publishes only on a Policy order. `hd-agent` requests steps without those
+credentials or store access. `hd-reviewer` writes only to the independent review
+channel. Review records bind the claim, generation, exact tree, base and evidence,
+and must come from a different model family. `hd-runner-codex` and
+`hd-runner-claude` are separate and hold no credentials at rest. P2a does not
+provision these OS accounts.
+
+Policy binds a typed approval to a `scope-v2` permit. It reserves the maximum
+spend at claim time. The launcher commits a one-use dispatch intent and waits
+for its exact anchor acknowledgement. It then rechecks the deadline, scope,
+budget, and, for R3, the 30-minute MTD limit before any launch. The launch
+receipt is a separate transaction. If a launch may have happened without a
+receipt, Policy does not retry or release the reservation automatically.
+Anchor divergence or rollback stops both lanes.
+
+Supersession fences old approvals, queued work, and completions by generation.
+Claiming R3 freezes the generation until the evidence is independently reviewed.
+Main drift preserves spend and marks affected evidence historical. The stateless
+Supervisor is pinned to headless Claude Code `2.1.340` (`claude-opus-5-5`,
+auto-update disabled), simulated in P2a. Each bounded wake sees only the
+`model_context` projection and submits one typed request. Only Policy can
+authorize an offline fix or review dispatch.
+
+The stop boundary is **local proposals only**: no pushes, PRs, live GitHub
+writes, live runs or vendor trials, support claims, or admission claims.
+
 ## Limits
 
 - Local historical source windows are repository declarations. They don't claim
