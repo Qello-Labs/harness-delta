@@ -32,6 +32,11 @@ requests. Both send fixed read requests to official endpoints, with no
 caller-supplied URL parameters. An explicitly supplied GitHub token is used only
 in request headers and is never retained in records.
 
+The npm entries allow only `discover` and `assess` and are for local manual use.
+They add no scheduler or remote workflow, run no vendor binary, and make no
+support or admission claim. The wrapper prints one JSON line to stdout and
+nothing to stderr.
+
 The tool never performs a contract review. It only records and reads a maintainer's
 manual judgments. Conformance, regression, admission, and default promotion are
 separate stages outside this pipeline. The repository-owned
@@ -71,6 +76,15 @@ rewriting; old digests cannot close current contract review gates, and adding so
 inputs never changes exact support or activation.
 
 ## Discover a candidate
+
+Use the npm entry:
+
+```sh
+out="$HOME/tool-update-records/codex"
+npm run --silent tool-update:discover -- --product codex --out "$out"
+```
+
+Or run the existing command directly:
 
 ```sh
 out="$HOME/tool-update-records/codex"
@@ -159,6 +173,19 @@ proof of its coverage. Candidate schema and identity are unchanged. `metadata_re
 only the labeled scope, not full historical coverage or runtime compatibility.
 
 ## Assess a candidate
+
+Use the npm entry:
+
+```sh
+candidate_id="<id from discover>"
+observation_id="<id from discover>"
+npm run --silent tool-update:assess -- \
+  --manifest "$out/candidates/$candidate_id.json" \
+  --observation "$out/observations/$observation_id.json" \
+  --out "$out"
+```
+
+Or run the existing command directly:
 
 ```sh
 candidate_id="<id from discover>"
@@ -732,6 +759,7 @@ local paths are never printed.
 | 2 | `discovery_incomplete` | Missing selected release, budget exhaustion, or drift on revalidation |
 | 2 | `metadata_conflict` | Conflicting release identity, tag resolution, or integrity |
 | 2 | `invalid_arguments` | Unknown command or missing option |
+| 2 | `unsupported_node` | The npm entry requires Node 24 or 26 |
 | 2 | `invalid_record`, `record_too_large`, `record_conflict`, `record_read_failed`, `record_write_failed`, `unsafe_output` | Local record input or storage failure |
 | 2 | `invalid_baseline`, `baseline_ahead` | Baseline rejected |
 | 2 | `invalid_review` | A review record is malformed or breaks a fixed rule |
