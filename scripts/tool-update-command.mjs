@@ -30,6 +30,7 @@ const scheduledFailureCodes = [
 	"quota_exceeded",
 	"concurrent_run_active",
 	"anchor_integrity_failed",
+	"anchor_pending",
 ];
 const verifyFailureCodes = [
 	"anchor_integrity_failed",
@@ -37,6 +38,8 @@ const verifyFailureCodes = [
 	"invalid_arguments",
 	"internal_error",
 ];
+const anchorCommand = (subcommand) =>
+	subcommand === "transition-to-anchored" || subcommand === "sync-anchors";
 
 function scheduledProjection(z, exit, id, heads) {
 	const fields = {
@@ -134,6 +137,65 @@ async function projectOpsResult(subcommand, result, z, exit, id) {
 	]).parse(result);
 }
 
+async function projectAnchorResult(subcommand, result, z, exit, id) {
+	const { anchoredFailureCodes } = await import(
+		"./tool-update/anchored-ops.mjs"
+	);
+	const head = z.strictObject({ seq: z.int().nonnegative(), head_hash: id });
+	const positiveId = z.int().positive();
+	const count = z.int().nonnegative();
+	const lanes = z.strictObject({ codex: head, claude_code: head });
+	const anchored = {
+		anchoring_mode: z.literal("anchored"),
+		repository_id: positiveId,
+		issue_id: positiveId,
+		anchor_author_id: positiveId,
+		pending_count: count,
+		lanes,
+		secret_incident_detected: z.boolean(),
+	};
+	const failure = exit(
+		2,
+		z.strictObject({ status: z.enum(anchoredFailureCodes) }),
+	);
+	if (subcommand === "verify-event-log") {
+		return z.union([
+			failure,
+			exit(
+				0,
+				z.strictObject({
+					status: z.literal("event_log_verified"),
+					anchoring_mode: z.literal("local"),
+					lanes,
+				}),
+			),
+			exit(
+				0,
+				z.strictObject({
+					status: z.literal("event_log_verified"),
+					...anchored,
+					acknowledged_count: count,
+				}),
+			),
+		]).parse(result);
+	}
+	const status = subcommand === "sync-anchors"
+		? "anchors_synchronized"
+		: "anchored_transition_complete";
+	return z.union([
+		failure,
+		exit(
+			0,
+			z.strictObject({
+				status: z.literal(status),
+				...anchored,
+				anchors_published: count,
+				anchors_acknowledged: count,
+			}),
+		),
+	]).parse(result);
+}
+
 async function projectResult(subcommand, result) {
 	const { z } = await import("zod");
 	const id = z.string().length(64).regex(/^[a-f0-9]{64}$/);
@@ -153,22 +215,8 @@ async function projectResult(subcommand, result) {
 	if (subcommand === "scheduled-discover") {
 		return scheduledProjection(z, exit, id, heads).parse(result);
 	}
-	if (subcommand === "verify-event-log") {
-		const head = z.strictObject({
-			seq: z.int().nonnegative(),
-			head_hash: id,
-		});
-		return z.union([
-			exit(
-				0,
-				z.strictObject({
-					status: z.literal("event_log_verified"),
-					anchoring_mode: z.literal("local"),
-					lanes: z.strictObject({ codex: head, claude_code: head }),
-				}),
-			),
-			exit(2, z.strictObject({ status: z.enum(verifyFailureCodes) })),
-		]).parse(result);
+	if (subcommand === "verify-event-log" || anchorCommand(subcommand)) {
+		return await projectAnchorResult(subcommand, result, z, exit, id);
 	}
 	if (subcommand === "discover") {
 		return z.union([
@@ -254,6 +302,15 @@ async function runAllowed(subcommand, args, options) {
 		);
 		return await runScheduledDiscovery(args, runnerOptions);
 	}
+	if (
+		anchorCommand(subcommand) ||
+		(subcommand === "verify-event-log" && args.includes("--destination"))
+	) {
+		const { runAnchoredCommand } = await import(
+			"./tool-update/anchored-ops.mjs"
+		);
+		return await runAnchoredCommand(subcommand, args, options);
+	}
 	if (subcommand === "verify-event-log") return await verifyCommand(args);
 	if (subcommand === "notify-ops" || subcommand === "confirm-ops-test") {
 		const { runOpsCommand } = await import(
@@ -281,6 +338,8 @@ export async function runToolUpdateCommand(argv, options = {}) {
 				"verify-event-log",
 				"notify-ops",
 				"confirm-ops-test",
+				"transition-to-anchored",
+				"sync-anchors",
 			]
 				.includes(subcommand)
 		) {

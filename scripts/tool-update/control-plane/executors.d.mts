@@ -41,7 +41,7 @@ export function createFakeRunLauncher(clock: FakeClock): {
 export class DeliveryExecutor {
   constructor(options: { policy: PolicyStore; writeClient: DeliveryWriteClient; advanceTime: (ms: number) => unknown });
   publishPending(faults?: { failBeforePublish?: boolean; failAfterPublishBeforeAck?: boolean; ackDelayMs?: number }): Outcome;
-  publishOpenCard(cardId: string): Outcome;
+  publishOpenCard(cardId: string, faults?: { failAfterPublishBeforeAck?: boolean }): Outcome;
 }
 export class LauncherExecutor {
   constructor(options: { policy: PolicyStore; delivery: DeliveryExecutor; launch: (order: LaunchOrder) => LaunchReceipt });

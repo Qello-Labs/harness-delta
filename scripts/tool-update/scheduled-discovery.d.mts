@@ -7,7 +7,7 @@ export type ScheduledFailureCode =
   | 'invalid_arguments' | 'unsafe_output' | 'invalid_baseline' | 'invalid_record' | 'record_too_large'
   | 'record_conflict' | 'record_read_failed' | 'record_write_failed' | 'source_snapshot_unavailable'
   | 'source_scope_changed' | 'source_drift' | 'anchor_integrity_failed' | 'concurrent_run_active'
-  | 'quota_exceeded' | 'internal_error';
+  | 'quota_exceeded' | 'anchor_pending' | 'internal_error';
 type EventFields = {
   readonly lane: Product;
   readonly seq: number;

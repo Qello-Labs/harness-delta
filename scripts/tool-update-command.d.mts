@@ -2,8 +2,9 @@ import type { ToolUpdateOptions } from './tool-update.mjs';
 import type { EventLogHeads } from './tool-update/event-log.mjs';
 import type { OpsConfirmationResult, OpsDeliveryResult, OpsOptions } from './tool-update/ops-notification.mjs';
 import type { ScheduledDiscoveryResult } from './tool-update/scheduled-discovery.mjs';
+import type { AnchoredCommandResult, AnchorOptions } from './tool-update/anchored-ops.mjs';
 
-export interface ToolUpdateCommandOptions extends ToolUpdateOptions, OpsOptions {
+export interface ToolUpdateCommandOptions extends ToolUpdateOptions, OpsOptions, AnchorOptions {
   readonly nodeMajor?: number;
   readonly toolUpdateRunner?: (argv: readonly string[], options: ToolUpdateOptions) => unknown;
 }
@@ -43,6 +44,7 @@ type FailureStatus =
 export type ToolUpdateCommandResult =
   | OpsDeliveryResult
   | OpsConfirmationResult
+  | AnchoredCommandResult
   | ScheduledDiscoveryResult
   | { readonly exitCode: 0; readonly output: { readonly status: 'event_log_verified'; readonly anchoring_mode: 'local'; readonly lanes: EventLogHeads } }
   | { readonly exitCode: 0; readonly output: DiscoveryFields & { readonly status: 'metadata_reconciled'; readonly candidate_id: string } }
