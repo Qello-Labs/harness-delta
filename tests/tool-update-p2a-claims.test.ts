@@ -483,6 +483,37 @@ describe('launch freshness checks', () => {
 });
 
 describe('open card delivery', () => {
+  it('redeems a previously issued order by recording a matching remote card, without reposting', () => {
+    const card = open(manifest(), false);
+    const first = policy.openCardDeliveryOrder(card.card_id);
+    const second = policy.openCardDeliveryOrder(card.card_id);
+    if (!first || !second) throw new Error('expected_card_orders');
+    const id = sink.writeClient.publishCard(policy, first);
+    expect(policy.card(card.card_id)?.published_comment_id).toBeNull();
+
+    expect(sink.writeClient.publishCard(policy, second)).toBe(id);
+    expect(sink.cards()).toHaveLength(1);
+    expect(policy.card(card.card_id)?.published_comment_id).toBe(id);
+  });
+
+  it('acknowledges a remote card after restarting in the publish-to-ack crash window without reposting', () => {
+    const card = manifest();
+    good(policy.openCard(card));
+    expect(() =>
+      delivery().publishOpenCard(card.card_id, {
+        failAfterPublishBeforeAck: true
+      })
+    ).toThrow('synthetic_crash_before_card_ack');
+    const posted = sink.cards();
+    expect(posted).toHaveLength(1);
+    expect(policy.card(card.card_id)?.published_comment_id).toBeNull();
+    restart();
+
+    expect(delivery().publishOpenCard(card.card_id)).toEqual({ ok: true });
+    expect(sink.cards()).toEqual(posted);
+    expect(policy.card(card.card_id)?.published_comment_id).toBe(posted[0]?.remote_comment_id);
+  });
+
   it('acknowledges an open card and lets the human approve using only the delivered bytes', () => {
     const card = manifest();
     good(policy.openCard(card));

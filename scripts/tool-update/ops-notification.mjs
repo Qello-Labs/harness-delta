@@ -192,7 +192,7 @@ export async function deliverOpsNotification(input, options = {}) {
 	});
 }
 
-function nextCommentPage(link, path, destination) {
+export function nextCommentPage(link, path, destination) {
 	if (link === null) return null;
 	const targets = [];
 	for (const entry of link.split(/,(?=\s*<)/)) {
@@ -388,7 +388,12 @@ export async function runOpsCommand(command, argv, options = {}) {
 }
 
 function tokenFor(options) {
-	const token = options.token ?? process.env.HARNESS_DELTA_OPS_GITHUB_TOKEN;
+	return validateOpsToken(
+		options.token ?? process.env.HARNESS_DELTA_OPS_GITHUB_TOKEN,
+	);
+}
+
+export function validateOpsToken(token) {
 	if (
 		typeof token !== "string" || token.length > 512 ||
 		!/^[A-Za-z0-9._~+/-]+=*(?![\s\S])/.test(token)
@@ -431,7 +436,8 @@ function clientFor(token, options, signal, deadline) {
 	const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 	return async (
 		path,
-		{ body, budget = responseLimit, readLink = false } = {},
+		{ body, budget = responseLimit, readLink = false, readDate = false } =
+			{},
 	) => {
 		const url = new URL(path, origin);
 		if (
@@ -462,6 +468,7 @@ function clientFor(token, options, signal, deadline) {
 			return {
 				...payload,
 				link: readLink ? response.headers.get("link") : null,
+				...(readDate ? { date: response.headers.get("date") } : {}),
 			};
 		} catch {
 			return fail("delivery_failed");
@@ -471,6 +478,14 @@ function clientFor(token, options, signal, deadline) {
 
 async function withClient(options, use) {
 	const token = tokenFor(options);
+	return await withOpsGitHubClient(
+		token,
+		options,
+		(request) => use(request, token),
+	);
+}
+
+export async function withOpsGitHubClient(token, options, use) {
 	const deadline = performance.now() + deadlineMs;
 	const controller = new AbortController();
 	let timer;
@@ -482,7 +497,7 @@ async function withClient(options, use) {
 	});
 	try {
 		const result = await Promise.race([
-			use(clientFor(token, options, controller.signal, deadline), token),
+			use(clientFor(token, options, controller.signal, deadline)),
 			timeout,
 		]);
 		if (performance.now() >= deadline) fail("delivery_failed");
@@ -497,7 +512,7 @@ const login = z.string().regex(
 	/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?![\s\S])/,
 );
 const digest = z.string().regex(/^[a-f0-9]{64}(?![\s\S])/);
-const secretPattern =
+export const secretPattern =
 	/gh[pousr]_|github_pat_|(?<![a-z0-9])sk-|Bearer |-----BEGIN |AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|xox[baprs]-/i;
 const prohibited =
 	/\/(?:Users|home|tmp|var)\/|[A-Za-z]:\\|\.harness-delta|diff --git|@@ |\/(?:approve|deny|hold|mtd|revoke-policy)/i;
@@ -682,12 +697,19 @@ function unchanged(before, after) {
 		before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
 }
 
-async function readInput(path, schema, invalid) {
+export async function readInput(
+	path,
+	schema,
+	invalid,
+	{ singleLink = false } = {},
+) {
 	try {
 		const absolute = resolve(path);
 		await checkParents(dirname(absolute));
 		const entry = await lstat(absolute);
-		if (entry.isSymbolicLink()) fail("unsafe_output");
+		if (entry.isSymbolicLink() || (singleLink && entry.nlink !== 1)) {
+			fail("unsafe_output");
+		}
 		if (!entry.isFile() || entry.size > recordLimit) fail(invalid);
 		const file = await open(
 			absolute,

@@ -7,8 +7,8 @@ import { candidateSchema, discover, observationSchema } from "./discovery.mjs";
 import {
 	checkLocalPath,
 	localPathContains,
-	validateLocalEventPaths,
-	withLocalEventLog,
+	validateOperationalEventPaths,
+	withOperationalEventLog,
 } from "./event-log.mjs";
 import {
 	baselineSchema,
@@ -27,6 +27,7 @@ const stateArgs = { stateDb: pathArg, anchorFile: pathArg };
 const eventLogArgs = z.strictObject(stateArgs);
 const scheduledArgs = z.strictObject({
 	...stateArgs,
+	anchorFile: pathArg.optional(),
 	product: productSchema,
 	out: pathArg,
 	baseline: pathArg.optional(),
@@ -54,6 +55,7 @@ const errors = new Set([
 	"source_scope_changed",
 	"source_drift",
 	"anchor_integrity_failed",
+	"anchor_pending",
 	"concurrent_run_active",
 	"quota_exceeded",
 ]);
@@ -85,7 +87,7 @@ function validateOutputs(out, { stateDb, anchorFile }) {
 		`${stateDb}-wal`,
 		`${stateDb}-shm`,
 		`${stateDb}-journal`,
-		anchorFile,
+		...(anchorFile === undefined ? [] : [anchorFile]),
 	];
 	if (states.some((path) => localPathContains(path, out))) {
 		fail("unsafe_output");
@@ -239,7 +241,7 @@ async function recordDiscovery(log, discovery, context) {
 export async function runScheduledDiscovery(args, options = {}) {
 	try {
 		const flags = parseFlags(args, scheduledArgs);
-		const paths = validateLocalEventPaths(flags);
+		const paths = validateOperationalEventPaths(flags);
 		const out = resolve(flags.out);
 		validateOutputs(out, paths);
 		const {
@@ -248,7 +250,7 @@ export async function runScheduledDiscovery(args, options = {}) {
 			failAnchorWriteForTest,
 		} = options;
 		let baseline = null;
-		return await withLocalEventLog({
+		return await withOperationalEventLog({
 			...paths,
 			async beforeVerify() {
 				if (flags.baseline) {
@@ -329,7 +331,8 @@ function validateLaunchdLogPaths(options, entryPath) {
 	const overlaps = (a, b) =>
 		localPathContains(a, b) || localPathContains(b, a);
 	if (
-		overlaps(stdout, stderr) || reserved.some((path) =>
+		overlaps(stdout, stderr) ||
+		reserved.some((path) =>
 			overlaps(path, stdout) || overlaps(path, stderr)
 		)
 	) fail("invalid_arguments");

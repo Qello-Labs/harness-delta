@@ -53,12 +53,23 @@ export class DeliveryExecutor {
 		return ok;
 	}
 
-	publishOpenCard(cardId) {
+	publishOpenCard(cardId, { failAfterPublishBeforeAck = false } = {}) {
 		const preflight = this.publishPending();
 		if (!preflight.ok) return preflight;
+		const unpublished =
+			this.#policy.card(cardId)?.published_comment_id === null;
 		const order = this.#policy.openCardDeliveryOrder(cardId);
-		if (!order) return denied("card_order_unavailable");
+		if (!order) {
+			const card = this.#policy.card(cardId);
+			return unpublished && card?.state === "open" &&
+					card.published_comment_id !== null
+				? ok
+				: denied("card_order_unavailable");
+		}
 		const commentId = this.#write.publishCard(this.#policy, order);
+		if (failAfterPublishBeforeAck) {
+			throw new Error("synthetic_crash_before_card_ack");
+		}
 		return this.#policy.acknowledgeCard(order, commentId);
 	}
 }
@@ -230,12 +241,7 @@ export function createFakeGitHubSink({ clock, destination }) {
 	});
 	const writeClient = createDeliveryWriteClient({
 		publishAnchor: (payload) => insert(anchors, payload),
-		publishCard: (payload) => {
-			const existing = cards.find((row) =>
-				row.idempotency_key === payload.idempotency_key
-			);
-			return existing?.remote_comment_id ?? insert(cards, payload);
-		},
+		publishCard: (payload) => insert(cards, payload),
 	});
 	return {
 		readClient,

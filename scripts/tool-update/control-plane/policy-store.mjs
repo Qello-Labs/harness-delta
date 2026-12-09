@@ -352,12 +352,14 @@ export class PolicyStore {
 					this.#atomic(() => {
 						if (
 							!this.#issuedOrders.has(order) ||
-							order.kind !== kind ||
-							!this.#validateDelivery(order)
+							order.kind !== kind
 						) {
 							return null;
 						}
-						return publish(order.payload);
+						const validated = this.#validateDelivery(order);
+						return validated === true
+							? publish(order.payload)
+							: validated;
 					}),
 			);
 		} catch (error) {
@@ -603,9 +605,9 @@ export class PolicyStore {
 		return this.#atomic(() => this.#synchronize(false));
 	}
 
-	#synchronize(requireTime, requireClear = false) {
+	#synchronize(requireTime, requireClear = false, snapshot = undefined) {
 		if (this.stoppedReason()) return deny(this.stoppedReason());
-		const snapshot = this.#read.snapshot();
+		snapshot ??= this.#read.snapshot();
 		if (
 			!matchesDestination(snapshot, this.#pin) ||
 			!Array.isArray(snapshot.anchors)
@@ -649,32 +651,69 @@ export class PolicyStore {
 	}
 
 	openCardDeliveryOrder(cardId) {
-		const row = this.#cardForDelivery(cardId);
-		if (!row) return null;
-		const { bytes } = projectOpsCard(JSON.parse(row.manifest_json));
-		return this.#issueOrder({
-			kind: "card",
-			order_id: cardId,
-			payload: {
+		return this.#atomic(() => {
+			const row = this.#cardForDelivery(cardId);
+			if (!row) return null;
+			const snapshot = this.#read.snapshot();
+			if (!matchesDestination(snapshot, this.#pin)) return null;
+			const { bytes } = projectOpsCard(JSON.parse(row.manifest_json));
+			const payload = {
 				card_id: cardId,
 				idempotency_key: hashRecord({ cardId, bytes }),
 				bytes,
-			},
+			};
+			if (this.#reconcileCard(snapshot, payload) !== null) return null;
+			return this.#issueOrder({
+				kind: "card",
+				order_id: cardId,
+				payload,
+			});
 		});
 	}
 
+	#remoteCard(snapshot, payload, remoteId) {
+		return snapshot.cards?.find((remote) =>
+			numericId.safeParse(remote?.remote_comment_id).success &&
+			(remoteId === undefined || remote.remote_comment_id === remoteId) &&
+			remote.anchor_author_id === this.#pin.anchor_author_id &&
+			remote.card_id === payload.card_id &&
+			remote.idempotency_key === payload.idempotency_key &&
+			remote.bytes === payload.bytes
+		)?.remote_comment_id ?? null;
+	}
+
+	#recordCardReceipt(cardId, remoteId) {
+		this.#run(
+			"UPDATE cards_and_nonces SET published_comment_id = COALESCE(published_comment_id,?) WHERE card_id = ?",
+			remoteId,
+			cardId,
+		);
+	}
+
+	#reconcileCard(snapshot, payload) {
+		const id = this.#remoteCard(snapshot, payload);
+		if (id !== null) this.#recordCardReceipt(payload.card_id, id);
+		return id;
+	}
+
 	#validateDelivery(order) {
-		const checked = this.#synchronize(true);
-		if (!checked.ok) return false;
+		const snapshot = this.#read.snapshot();
+		const checked = this.#synchronize(true, false, snapshot);
+		if (!checked.ok) return null;
 		if (order.kind === "anchor") {
 			return this.pendingAnchors().some((row) =>
-				row.anchor_id === order.order_id
-			);
+					row.anchor_id === order.order_id
+				)
+				? true
+				: null;
 		}
 		const card = this.#cardForDelivery(order.order_id);
-		return !!card && this.pendingAnchors().length === 0 &&
-			order.payload.bytes ===
-				projectOpsCard(JSON.parse(card.manifest_json)).bytes;
+		if (
+			!card || this.pendingAnchors().length ||
+			order.payload.bytes !==
+				projectOpsCard(JSON.parse(card.manifest_json)).bytes
+		) return null;
+		return this.#reconcileCard(snapshot, order.payload) ?? true;
 	}
 
 	#principalComment(input, id) {
@@ -2274,23 +2313,17 @@ export class PolicyStore {
 		if (!matchesDestination(snapshot, this.#pin)) {
 			return deny("wrong_destination");
 		}
-		const found = snapshot.cards?.some((remote) =>
-			remote.remote_comment_id === remoteCommentId &&
-			remote.anchor_author_id === this.#pin.anchor_author_id &&
-			remote.card_id === order.order_id &&
-			remote.idempotency_key === order.payload.idempotency_key &&
-			remote.bytes === order.payload.bytes
+		const found = this.#remoteCard(
+			snapshot,
+			order.payload,
+			remoteCommentId,
 		);
 		if (
 			!card || !found ||
 			projectOpsCard(JSON.parse(card.manifest_json)).bytes !==
 				order.payload.bytes
 		) return deny("card_receipt_mismatch");
-		this.#run(
-			"UPDATE cards_and_nonces SET published_comment_id = COALESCE(published_comment_id,?) WHERE card_id = ?",
-			remoteCommentId,
-			card.card_id,
-		);
+		this.#recordCardReceipt(card.card_id, remoteCommentId);
 		return ok;
 	}
 }

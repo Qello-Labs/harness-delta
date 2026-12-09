@@ -33,7 +33,8 @@ caller-supplied URL parameters. An explicitly supplied GitHub token is used only
 in request headers and is never retained in records.
 
 The local wrapper allows only `discover`, `assess`, `scheduled-discover`,
-`verify-event-log`, `notify-ops`, and `confirm-ops-test`. It prints one JSON line
+`verify-event-log`, `notify-ops`, `confirm-ops-test`, `transition-to-anchored`,
+and `sync-anchors`. It prints one JSON line
 to stdout and nothing to stderr.
 With npm, use `npm run --silent` for this guarantee. Without `--silent`, npm
 prints its own banner and failure lines that can include local arguments or paths.
@@ -836,10 +837,16 @@ local paths are never printed.
 | Exit | Status | Meaning |
 | --- | --- | --- |
 | 0 | `metadata_reconciled` | Discovery finished and wrote a candidate |
-| 0 | `event_log_verified` | Both local event lanes match the anchor |
+| 0 | `event_log_verified` | Both event lanes pass local-file or anchored verification |
+| 0 | `anchored_transition_complete` | The operational store transitioned and its initial anchors were acknowledged |
+| 0 | `anchors_synchronized` | Anchors were reconciled; no pending anchors remain |
 | 2 | `quota_exceeded` | This product already attempted discovery on this UTC day |
 | 2 | `concurrent_run_active` | The local discovery lock belongs to an active run or remains after an interrupted run |
 | 2 | `anchor_integrity_failed` | Event log or anchor integrity could not be established; both lanes stop |
+| 2 | `already_anchored` | The store cannot transition a second time |
+| 2 | `anchor_pending` | A prior event still needs acknowledgement; discovery did not fetch |
+| 2 | `anchor_rollback`, `anchor_divergence`, `acknowledged_anchor_missing` | Remote and local anchor evidence conflict; `sync-anchors` persists a stop for both lanes, while anchored `verify-event-log` reports the same failures without persisting a stop |
+| 2 | `clock_skew_exceeded` | The GitHub HTTP time is more than 60 seconds from local time |
 | 0 | `assessment_created` | Static assessment written |
 | 0 | `review_recorded` | Contract review record published |
 | 0 | `difference_job_created` | Difference job published |
@@ -867,8 +874,8 @@ local paths are never printed.
 | 2 | `delivery_pending` | No valid delivery-test reply was found |
 | 2 | `invalid_destination` | The destination record was rejected |
 | 2 | `destination_not_private`, `destination_drift` | The destination is not private or no longer matches the pins |
-| 2 | `projection_rejected` | The card, exact bytes, or delivery-test input failed projection |
-| 2 | `auth_token_invalid` | The dedicated ops token is absent or malformed |
+| 2 | `projection_rejected` | The card, exact anchor bytes, or delivery-test input failed projection |
+| 2 | `auth_token_invalid` | A dedicated ops token is absent, malformed, or reused across anchor roles |
 | 2 | `delivery_failed` | A bounded GitHub request or response failed validation |
 | 2 | `internal_error` | Unexpected local failure; no raw exception is printed |
 
@@ -882,15 +889,16 @@ Fix the cause and run again. Don't edit records by hand.
 
 P2a uses an isolated synthetic SQLite WAL store in anchored mode, a fake clock
 and GitHub sink, and injected run and herdr dispatchers. It is not connected to
-the operational discovery or notification commands. The operational store stays
-untouched in local mode.
+the operational discovery or notification commands. P2a does not alter the
+operational store or change its anchoring mode.
 
 The D7 principal layout targets macOS arm64 (`Mac16,10`). `hd-policy` owns the
 store and the read-only GitHub port. `hd-delivery` holds the write port and
 publishes only on a Policy order. `hd-agent` requests steps without those
 credentials or store access. `hd-reviewer` writes only to the independent review
 channel. Review records bind the claim, generation, exact tree, base and evidence,
-and must come from a different model family. `hd-runner-codex` and
+and must come from the pinned reviewer family (`anthropic`), distinct from the
+pinned implementer family (`openai`). `hd-runner-codex` and
 `hd-runner-claude` are separate and hold no credentials at rest. P2a does not
 provision these OS accounts.
 
@@ -903,7 +911,8 @@ receipt, Policy does not retry or release the reservation automatically.
 Anchor divergence or rollback stops both lanes.
 
 Supersession fences old approvals, queued work, and completions by generation.
-Claiming R3 freezes the generation until the evidence is independently reviewed.
+Claiming R3 freezes the generation until independent evidence review or terminal
+non-success (`not_launched`, `expired`, `failed`, `changes_requested`).
 Main drift preserves spend and marks affected evidence historical. The stateless
 Supervisor is pinned to headless Claude Code `2.1.340` (`claude-opus-5-5`,
 auto-update disabled), simulated in P2a. Each bounded wake sees only the
@@ -912,6 +921,61 @@ authorize an offline fix or review dispatch.
 
 The stop boundary is **local proposals only**: no pushes, PRs, live GitHub
 writes, live runs or vendor trials, support claims, or admission claims.
+
+## P2c anchored mode transition
+
+Before an approved transition, require the D4 private ops repository and open
+issue, a destination record with their pinned numeric IDs and dedicated App
+`anchor_author_id`, and accepted P2a synthetic anchoring evidence. Configure
+`HARNESS_DELTA_OPS_READ_TOKEN` for Policy GETs and a separate
+`HARNESS_DELTA_OPS_WRITE_TOKEN` for Delivery anchor POSTs. Neither falls back to
+general GitHub credentials.
+
+```sh
+npm run --silent tool-update:transition-anchored -- --state-db "$state_db" --anchor-file "$anchor_file" --destination "$dest"
+npm run --silent tool-update:sync-anchors -- --state-db "$state_db" --destination "$dest"
+node scripts/tool-update-command.mjs verify-event-log --state-db "$state_db" --destination "$dest"
+```
+
+`transition-to-anchored` is irreversible. It seals the local anchor file before
+upgrading SQLite, preserves the existing event hashes, and records a transition and
+pending anchor in each lane without consuming daily discovery quota. Keep the
+sealed file: it prevents a pre-transition DB backup from passing local verification.
+If the transition stops after sealing but before the upgrade, retry with the
+same pinned destination. If a process was forcibly terminated, first follow the
+existing interrupted-lock recovery procedure.
+
+`scheduled-discover` records each event and its pending anchor atomically and
+does not use either ops token. Remove `--anchor-file` from both discovery
+schedules after transitioning; keep the sealed file itself. Stagger the daily
+runs for `codex` and `claude_code`. Run `sync-anchors` after each discovery run and
+before the next one. Both lanes share the `anchor_pending` gate: one
+unacknowledged anchor on either lane blocks both lanes before they fetch upstream
+metadata. If discovery returns `anchor_pending`, run `sync-anchors` before
+retrying.
+
+`sync-anchors` checks the private destination, GitHub clock and pinned App comments
+before posting. If a prior post succeeded without a local receipt, retrying
+acknowledges it without reposting. Anchored `verify-event-log` is read-only and uses
+only the read token. Both commands scan at most 1,000 issue comments (10 pages
+of 100) within a 16 MiB budget. Plan issue rotation in a later phase, before
+reaching either limit. Successful anchor command responses expose only a boolean
+`secret_incident_detected` flag, never comment contents. Fail-closed responses
+report only a status and omit the flag.
+
+Because discovery does not read the ops issue, it cannot detect restoration of
+an earlier, already acknowledged anchored DB before appending one event. The
+next `sync-anchors` detects the discrepancy and stops both lanes: it reports
+`anchor_divergence` if the new event occupies the rolled-back sequence, or
+`anchor_rollback` if the remote anchor is still ahead. Missing acknowledged
+comments also stop both lanes. A persisted `stopped_reason` is permanent.
+Escalate to the human operator and investigate the root cause. Do not hand-edit
+the DB. Only after resolving the incident, start a new store or ops issue under
+a separately approved transition.
+
+The stop boundary is **anchored operation**. A first live anchor requires
+separate approval; no live runs, vendor trials, pushes, PRs, or support or
+admission claims are authorized here.
 
 ## Limits
 

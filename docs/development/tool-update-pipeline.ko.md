@@ -29,7 +29,7 @@ Codex CLI 또는 Claude Code의 현재 안정 릴리스를 찾고, 그 후보를
 사용하며 레코드에 보관하지 않습니다.
 
 로컬 래퍼는 `discover`, `assess`, `scheduled-discover`, `verify-event-log`, `notify-ops`,
-`confirm-ops-test`만 허용합니다.
+`confirm-ops-test`, `transition-to-anchored`, `sync-anchors`만 허용합니다.
 stdout에 JSON 한 줄만 출력하고 stderr에는 아무것도 출력하지 않습니다. npm을 쓸 때 이 보장을
 받으려면 `npm run --silent`를 사용하세요. `--silent`를 빼면 npm 자체 배너와 로컬 인자나
 경로가 포함될 수 있는 실패 메시지가 출력됩니다.
@@ -761,10 +761,16 @@ map revision, policy revision 중 하나가 현재와 다르면 자동 결과는
 | 종료 | 상태 | 의미 |
 | --- | --- | --- |
 | 0 | `metadata_reconciled` | 탐색이 끝나고 후보를 씀 |
-| 0 | `event_log_verified` | 두 로컬 이벤트 레인이 앵커와 일치함 |
+| 0 | `event_log_verified` | 두 이벤트 레인이 로컬 파일 또는 앵커 모드 검증을 통과함 |
+| 0 | `anchored_transition_complete` | 운영 저장소가 전환되고 첫 앵커의 확인을 기록함 |
+| 0 | `anchors_synchronized` | 앵커 대조를 마쳤으며 확인 대기 중인 앵커가 없음 |
 | 2 | `quota_exceeded` | 이 제품은 해당 UTC 날짜에 이미 탐색을 시도했음 |
 | 2 | `concurrent_run_active` | 실행 중인 작업이 로컬 탐색 잠금을 보유하거나 중단된 실행의 잠금이 남아 있음 |
 | 2 | `anchor_integrity_failed` | 이벤트 로그 또는 앵커의 무결성을 확인할 수 없어 두 레인 모두 중단함 |
+| 2 | `already_anchored` | 이미 전환한 저장소는 다시 전환할 수 없음 |
+| 2 | `anchor_pending` | 이전 이벤트의 앵커 확인이 필요해 탐색이 메타데이터를 가져오지 않음 |
+| 2 | `anchor_rollback`, `anchor_divergence`, `acknowledged_anchor_missing` | 원격과 로컬 앵커 증거가 일치하지 않음. `sync-anchors`는 두 레인의 중단 상태를 영구 기록하며, 앵커 모드의 `verify-event-log`는 중단 상태를 기록하지 않고 같은 실패 코드를 반환함 |
+| 2 | `clock_skew_exceeded` | GitHub HTTP 시각과 로컬 시각의 차이가 60초를 초과함 |
 | 0 | `assessment_created` | 정적 평가를 씀 |
 | 0 | `review_recorded` | 계약 검토 레코드를 게시함 |
 | 0 | `difference_job_created` | 차이 작업을 게시함 |
@@ -792,8 +798,8 @@ map revision, policy revision 중 하나가 현재와 다르면 자동 결과는
 | 2 | `delivery_pending` | 유효한 전달 테스트 답글을 찾지 못함 |
 | 2 | `invalid_destination` | 대상 레코드가 거부됨 |
 | 2 | `destination_not_private`, `destination_drift` | 대상이 비공개가 아니거나 고정된 식별 정보와 맞지 않음 |
-| 2 | `projection_rejected` | 카드, 전송 바이트, 또는 전달 테스트 입력이 투영 검사를 통과하지 못함 |
-| 2 | `auth_token_invalid` | 전용 운영 토큰이 없거나 형식이 잘못됨 |
+| 2 | `projection_rejected` | 카드, 정확한 앵커 바이트, 또는 전달 테스트 입력이 투영 검사를 통과하지 못함 |
+| 2 | `auth_token_invalid` | 전용 운영 토큰이 없거나 형식이 잘못되었거나 두 앵커 역할에서 재사용함 |
 | 2 | `delivery_failed` | 제한이 적용된 GitHub 요청 또는 응답이 검사를 통과하지 못함 |
 | 2 | `internal_error` | 예기치 않은 로컬 실패이며 원문 예외는 출력하지 않음 |
 
@@ -806,13 +812,14 @@ map revision, policy revision 중 하나가 현재와 다르면 자동 결과는
 
 P2a는 앵커 모드의 격리된 합성 SQLite WAL 저장소, 가짜 시계와 GitHub 수신부,
 주입된 실행 및 herdr 디스패처를 사용합니다. 운영 탐색이나 알림 명령에는 연결하지
-않습니다. 운영 저장소는 변경하지 않으며 로컬 모드로 유지합니다.
+않습니다. P2a는 운영 저장소나 해당 저장소의 앵커 모드를 변경하지 않습니다.
 
 D7 주체 구성의 대상은 macOS arm64(`Mac16,10`)입니다. `hd-policy`는 저장소와
 읽기 전용 GitHub 포트를 소유합니다. `hd-delivery`는 쓰기 포트를 보유하며 Policy의
 지시가 있을 때만 게시합니다. `hd-agent`는 해당 자격 증명이나 저장소 접근 권한 없이
 단계를 요청합니다. `hd-reviewer`는 독립 검토 채널에만 씁니다. 검토 레코드는 클레임,
-세대, 정확한 트리, 기준 커밋과 증거에 묶이며, 다른 모델 계열에서 작성해야 합니다.
+세대, 정확한 트리, 기준 커밋과 증거에 묶입니다. 구현자 계열은 `openai`, 검토자
+계열은 구현자와 다른 `anthropic`으로 고정합니다.
 `hd-runner-codex`와 `hd-runner-claude`는 분리되어 있으며 실행하지 않을 때는
 자격 증명을 보유하지 않습니다. P2a는 이 OS 계정을 생성하지 않습니다.
 
@@ -824,7 +831,8 @@ Policy는 형식이 정해진 승인을 `scope-v2` 실행 허가에 묶습니다
 해제하지 않습니다. 앵커 불일치나 롤백이 감지되면 두 레인 모두 중단합니다.
 
 후보가 교체되면 이전 세대의 승인, 대기 작업, 완료 결과는 다음 세대로 넘어가지
-않습니다. R3를 클레임하면 증거의 독립 검토가 끝날 때까지 세대를 고정합니다.
+않습니다. R3를 클레임하면 증거의 독립 검토가 끝나거나 비성공 종료
+(`not_launched`, `expired`, `failed`, `changes_requested`)에 이를 때까지 세대를 고정합니다.
 `main`이 변경되면 지출 기록은 보존하고 영향을 받은 증거를 과거 증거로 표시합니다.
 상태를 보관하지 않는 Supervisor는 자동 업데이트를 끈 headless Claude Code
 `2.1.340`(`claude-opus-5-5`)에 고정되며, P2a에서는 이를 모의 실행합니다.
@@ -833,6 +841,53 @@ Policy는 형식이 정해진 승인을 `scope-v2` 실행 허가에 묶습니다
 
 중단 경계는 **로컬 제안만**입니다. 푸시, PR, 실제 GitHub 쓰기, 실제 실행 또는
 벤더 시험, 지원이나 허용 주장은 하지 않습니다.
+
+## P2c 앵커 모드 전환
+
+전환 승인을 받기 전에 D4 비공개 운영 저장소와 열린 이슈, 해당 숫자 ID와 전용 App의
+`anchor_author_id`를 고정한 대상 레코드, 승인된 P2a 합성 앵커 증거를 갖추세요.
+Policy의 GET 요청에는 `HARNESS_DELTA_OPS_READ_TOKEN`을, Delivery의 앵커 POST 요청에는
+별도의 `HARNESS_DELTA_OPS_WRITE_TOKEN`을 설정하세요. 일반 GitHub 자격 증명으로 대체하지 않습니다.
+
+```sh
+npm run --silent tool-update:transition-anchored -- --state-db "$state_db" --anchor-file "$anchor_file" --destination "$dest"
+npm run --silent tool-update:sync-anchors -- --state-db "$state_db" --destination "$dest"
+node scripts/tool-update-command.mjs verify-event-log --state-db "$state_db" --destination "$dest"
+```
+
+`transition-to-anchored`는 되돌릴 수 없습니다. SQLite를 업그레이드하기 전에 로컬 앵커
+파일을 봉인합니다. 기존 이벤트 해시를 보존하고 두 레인에 전환 이벤트와 대기 앵커를
+기록하며 일일 탐색 할당량을 사용하지 않습니다. 봉인된 파일을 보존하세요. 이 파일은
+전환 전 DB 백업이 로컬 검증을 통과하지 못하게 합니다. 봉인 후 업그레이드 전에
+전환이 중단되면 같은 고정 대상으로 다시 시도하세요. 프로세스가 강제 종료되었다면
+먼저 기존 중단 잠금 복구 절차를 따르세요.
+
+`scheduled-discover`는 이벤트와 대기 앵커를 한 트랜잭션에 기록하며 운영 토큰을 사용하지
+않습니다. 전환 후 두 탐색 일정에서 `--anchor-file` 인자를 제거하되 봉인된 파일 자체는
+보존하세요. `codex`와 `claude_code`의 일일 탐색 시각을 다르게 설정하세요. 각 탐색이
+끝난 뒤 다음 탐색이 시작되기 전에 `sync-anchors`를 실행하세요. 두 레인은
+`anchor_pending` 조건을 공유합니다. 어느 레인이든 미확인 앵커가 하나라도 있으면
+두 레인 모두 업스트림 메타데이터를 가져오기 전에 차단됩니다. `anchor_pending`이
+반환되면 다시 탐색하기 전에 `sync-anchors`를 실행하세요.
+
+`sync-anchors`는 게시하기 전에 비공개 대상, GitHub 시각, 고정된 App의 댓글을 확인합니다.
+게시 후 로컬 확인 기록이 남지 않았다면 다시 게시하지 않고 확인만 기록합니다. 앵커 모드의
+`verify-event-log`는 읽기 전용이며 읽기 토큰만 사용합니다. 두 명령은 16 MiB 예산 안에서
+이슈 댓글을 최대 1,000개(페이지당 100개, 최대 10페이지) 검사합니다. 한도에 도달하기
+전에 이후 단계에서 이슈 교체를 계획하세요. 앵커 명령이 성공하면 댓글 내용 없이
+`secret_incident_detected` 불리언만 제공합니다. 차단 실패 응답은 상태 코드만 반환하며
+이 플래그를 포함하지 않습니다.
+
+탐색은 운영 이슈를 읽지 않으므로 이미 앵커 확인을 마친 과거 앵커 모드 DB가 복원되어도
+이벤트 하나를 추가하기 전에는 감지할 수 없습니다. 다음 `sync-anchors`가 불일치를 감지해
+두 레인을 중단합니다. 새 이벤트가 롤백된 순번을 채우면 `anchor_divergence`, 원격 앵커가
+여전히 앞서 있으면 `anchor_rollback`을 반환합니다. 이미 확인한 댓글이 누락된 경우에도
+두 레인이 중단됩니다. 기록된 `stopped_reason`은 영구적입니다. 운영자에게 알리고
+근본 원인을 조사하세요. DB를 직접 수정하지 마세요. 원인을 해결한 뒤에만 별도 전환
+승인을 받아 새 저장소 또는 새 운영 이슈를 시작하세요.
+
+중단 경계는 **앵커 모드 운영**입니다. 첫 실제 앵커 게시에는 별도 승인이 필요하며, 여기서는
+실제 실행, 벤더 시험, 푸시, PR, 지원이나 허용 주장을 승인하지 않습니다.
 
 ## 한계
 

@@ -14,6 +14,12 @@ import {
 import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import {
+	anchoredTableSchema,
+	checkAnchorLedger,
+	insertPendingAnchor,
+	pinnedIdentity,
+} from "./anchored-store.mjs";
 import { canonical, digest, fail, ToolUpdateError } from "./manifest.mjs";
 
 const genesis = "0".repeat(64);
@@ -32,6 +38,13 @@ const anchorSchema = z.strictObject({
 	mode: z.literal("local"),
 	...eventLink,
 });
+const sealSchema = z.strictObject({
+	schema_version: z.literal(1),
+	kind: z.literal("anchoring_transitioned"),
+	destination_digest: hash,
+	sealed_at: z.iso.datetime(),
+});
+const anchorRecordSchema = z.union([anchorSchema, sealSchema]);
 const eventSchema = z.strictObject({
 	...eventLink,
 	event_kind: z.enum([
@@ -54,35 +67,66 @@ const eventSchema = z.strictObject({
 	(row.event_kind === "discovery_failed") ===
 		(row.result_status !== "metadata_reconciled")
 );
+const transitionSchema = z.strictObject({
+	...eventLink,
+	event_kind: z.literal("anchoring_transitioned"),
+	period_key: z.iso.date(),
+	candidate_id: z.null(),
+	observation_id: z.null(),
+	result_status: z.literal("anchoring_transitioned"),
+}).refine((row) => row.period_key === row.occurred_at.slice(0, 10));
 
 const hexCheck = (field) =>
 	`length(${field}) = 64 AND ${field} NOT GLOB '*[^0-9a-f]*'`;
+const eventsTable = (anchored) => `
+  CREATE TABLE events (
+    lane TEXT NOT NULL CHECK (lane IN ('codex', 'claude_code')),
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    event_kind TEXT NOT NULL CHECK (event_kind IN ('candidate_detected', 'discovery_deduplicated', 'discovery_failed'${
+	anchored ? ", 'anchoring_transitioned'" : ""
+})),
+    period_key TEXT NOT NULL CHECK (length(period_key) = 10 AND date(period_key) IS period_key),
+    occurred_at TEXT NOT NULL CHECK (substr(occurred_at, 1, 11) = period_key || 'T'
+      AND substr(occurred_at, -1) = 'Z' AND datetime(occurred_at) IS NOT NULL),
+    candidate_id TEXT CHECK (${hexCheck("candidate_id")}),
+    observation_id TEXT CHECK (${hexCheck("observation_id")}),
+    result_status TEXT NOT NULL CHECK (result_status IN ('metadata_reconciled', 'release_mismatch', 'discovery_incomplete', 'metadata_conflict'${
+	anchored ? ", 'anchoring_transitioned'" : ""
+})),
+    prev_hash TEXT NOT NULL CHECK (${hexCheck("prev_hash")}),
+    event_hash TEXT NOT NULL CHECK (${hexCheck("event_hash")}),
+    ${
+	anchored
+		? `CHECK (event_kind <> 'anchoring_transitioned' OR
+      (candidate_id IS NULL AND observation_id IS NULL AND result_status = 'anchoring_transitioned')),
+    CHECK (event_kind = 'anchoring_transitioned' OR result_status <> 'anchoring_transitioned'),
+    CHECK (event_kind = 'anchoring_transitioned' OR (event_kind = 'discovery_failed') = (candidate_id IS NULL)),
+    CHECK (event_kind = 'anchoring_transitioned' OR (event_kind = 'discovery_failed') = (result_status <> 'metadata_reconciled')),`
+		: `
+    CHECK ((event_kind = 'discovery_failed') = (candidate_id IS NULL)),
+    CHECK ((event_kind = 'discovery_failed') = (result_status <> 'metadata_reconciled')),`
+}
+    CHECK (seq <> 1 OR prev_hash = '${genesis}'),
+    PRIMARY KEY (lane, seq)${anchored ? "" : ", UNIQUE (lane, period_key)"}
+  ) STRICT;
+  ${
+	anchored
+		? "CREATE UNIQUE INDEX events_discovery_period ON events (lane, period_key) WHERE event_kind <> 'anchoring_transitioned';"
+		: ""
+}
+`;
+const appendOnly = `
+  CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'append_only_event_log'); END;
+  CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'append_only_event_log'); END;
+`;
 const schema = `
   CREATE TABLE store_meta (
     schema_version INTEGER PRIMARY KEY CHECK (schema_version = 1),
     anchoring_mode TEXT NOT NULL CHECK (anchoring_mode = 'local')
   ) STRICT;
   INSERT INTO store_meta VALUES (1, 'local');
-  CREATE TABLE events (
-    lane TEXT NOT NULL CHECK (lane IN ('codex', 'claude_code')),
-    seq INTEGER NOT NULL CHECK (seq >= 1),
-    event_kind TEXT NOT NULL CHECK (event_kind IN ('candidate_detected', 'discovery_deduplicated', 'discovery_failed')),
-    period_key TEXT NOT NULL CHECK (length(period_key) = 10 AND date(period_key) IS period_key),
-    occurred_at TEXT NOT NULL CHECK (substr(occurred_at, 1, 11) = period_key || 'T'
-      AND substr(occurred_at, -1) = 'Z' AND datetime(occurred_at) IS NOT NULL),
-    candidate_id TEXT CHECK (${hexCheck("candidate_id")}),
-    observation_id TEXT CHECK (${hexCheck("observation_id")}),
-    result_status TEXT NOT NULL CHECK (result_status IN ('metadata_reconciled', 'release_mismatch', 'discovery_incomplete', 'metadata_conflict')),
-    prev_hash TEXT NOT NULL CHECK (${hexCheck("prev_hash")}),
-    event_hash TEXT NOT NULL CHECK (${hexCheck("event_hash")}),
-    CHECK ((event_kind = 'discovery_failed') = (candidate_id IS NULL)),
-    CHECK ((event_kind = 'discovery_failed') = (result_status <> 'metadata_reconciled')),
-    CHECK (seq <> 1 OR prev_hash = '${genesis}'),
-    PRIMARY KEY (lane, seq),
-    UNIQUE (lane, period_key)
-  ) STRICT;
-  CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'append_only_event_log'); END;
-  CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'append_only_event_log'); END;
+  ${eventsTable(false)}
+  ${appendOnly}
 `;
 
 const safeRead = constants.O_RDONLY | constants.O_NOFOLLOW |
@@ -115,22 +159,37 @@ export function localPathContains(parent, child) {
 	return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 }
 
-export function validateLocalEventPaths({ stateDb, anchorFile }) {
-	if (
-		[stateDb, anchorFile].some((path) =>
-			typeof path !== "string" || path.length === 0 || path.includes("\0")
-		)
-	) fail("invalid_arguments");
+const validPath = (path) =>
+	typeof path === "string" && path.length > 0 && !path.includes("\0");
+
+export function validateStateDbPath(stateDb) {
+	if (!validPath(stateDb)) fail("invalid_arguments");
 	const db = resolve(stateDb);
+	if (db.trim() !== db) fail("unsafe_output");
+	for (const path of [db, `${db}-wal`, `${db}-shm`, `${db}-journal`]) {
+		checkLocalPath(path, "file");
+	}
+	return db;
+}
+
+export function validateLocalEventPaths({ stateDb, anchorFile }) {
+	if (!validPath(anchorFile)) fail("invalid_arguments");
+	const db = validateStateDbPath(stateDb);
 	const anchor = resolve(anchorFile);
 	if (
-		db.trim() !== db || localPathContains(dirname(db), anchor) ||
+		localPathContains(dirname(db), anchor) ||
 		localPathContains(anchor, dirname(db))
 	) fail("unsafe_output");
-	for (
-		const path of [db, `${db}-wal`, `${db}-shm`, `${db}-journal`, anchor]
-	) checkLocalPath(path, "file");
+	checkLocalPath(anchor, "file");
 	return { stateDb: db, anchorFile: anchor };
+}
+
+export function validateTransitionPaths(input) {
+	const paths = validateLocalEventPaths(input);
+	if (localPathContains(dirname(paths.anchorFile), dirname(paths.stateDb))) {
+		fail("unsafe_output");
+	}
+	return paths;
 }
 
 function newHeads() {
@@ -164,7 +223,7 @@ function readAnchors(anchorFile) {
 		if (content === "") return [];
 		if (!content.endsWith("\n")) fail("anchor_integrity_failed");
 		return content.slice(0, -1).split("\n").map((line) => {
-			const entry = anchorSchema.parse(JSON.parse(line));
+			const entry = anchorRecordSchema.parse(JSON.parse(line));
 			const encoded = canonical(entry);
 			if (encoded !== `${line}\n`) fail("anchor_integrity_failed");
 			return { entry, encoded };
@@ -177,58 +236,75 @@ function readAnchors(anchorFile) {
 	}
 }
 
-function verifyChains(db, anchorFile) {
+function readEventChains(db, anchored) {
 	const heads = newHeads();
-	const expected = new Map();
-	const key = (row) => `${row.lane}:${row.seq}`;
-	if (db) {
-		const metadata = db.prepare("SELECT * FROM store_meta").all();
-		if (canonical(metadata) !== canonical([meta])) {
-			fail("anchor_integrity_failed");
-		}
-		const periods = new Set();
-		for (
-			const raw of db.prepare("SELECT * FROM events ORDER BY lane, seq")
-				.iterate()
-		) {
-			const { event_hash, ...event } = eventSchema.parse(raw);
-			const head = heads[event.lane];
-			const period = `${event.lane}:${event.period_key}`;
+	const events = new Map();
+	const periods = new Set();
+	for (
+		const row of db?.prepare("SELECT * FROM events ORDER BY lane, seq")
+			.iterate() ?? []
+	) {
+		const transition = anchored &&
+			row.event_kind === "anchoring_transitioned";
+		const { event_hash, ...event } =
+			(transition ? transitionSchema : eventSchema).parse(row);
+		const head = heads[event.lane];
+		const period = `${event.lane}:${event.period_key}`;
+		if (
+			event.seq !== head.seq + 1 || event.prev_hash !== head.head_hash ||
+			event_hash !== digest(event) || (!transition && periods.has(period))
+		) fail("anchor_integrity_failed");
+		if (!transition) periods.add(period);
+		heads[event.lane] = { seq: event.seq, head_hash: event_hash };
+		events.set(`${event.lane}:${event.seq}`, row);
+	}
+	return { heads, events };
+}
+
+function readLocalChains(db, anchorFile, transitionDigest) {
+	if (
+		db &&
+		canonical(db.prepare("SELECT * FROM store_meta").all()) !==
+			canonical([meta])
+	) {
+		fail("anchor_integrity_failed");
+	}
+	const { heads, events } = readEventChains(db, false);
+	const unverified = new Set(events.keys());
+	const anchorHeads = newHeads();
+	const records = readAnchors(anchorFile);
+	let sealed = false;
+	for (const [index, { entry, encoded }] of records.entries()) {
+		if ("kind" in entry) {
 			if (
-				event.seq !== head.seq + 1 ||
-				event.prev_hash !== head.head_hash ||
-				event_hash !== digest(event) || periods.has(period)
+				entry.destination_digest !== transitionDigest ||
+				index !== records.length - 1
 			) {
 				fail("anchor_integrity_failed");
 			}
-			periods.add(period);
-			heads[event.lane] = { seq: event.seq, head_hash: event_hash };
-			expected.set(
-				key(event),
-				canonical(anchorEntry({ ...event, event_hash })),
-			);
+			sealed = true;
+			continue;
 		}
-	}
-	const anchorHeads = newHeads();
-	for (const { entry, encoded } of readAnchors(anchorFile)) {
 		const head = anchorHeads[entry.lane];
+		const key = `${entry.lane}:${entry.seq}`;
+		const event = events.get(key);
 		if (
 			entry.seq !== head.seq + 1 || entry.prev_hash !== head.head_hash ||
-			expected.get(key(entry)) !== encoded
+			!event || canonical(anchorEntry(event)) !== encoded
 		) fail("anchor_integrity_failed");
 		anchorHeads[entry.lane] = {
 			seq: entry.seq,
 			head_hash: entry.event_hash,
 		};
-		expected.delete(key(entry));
+		unverified.delete(key);
 	}
-	if (expected.size) fail("anchor_integrity_failed");
-	return heads;
+	if (unverified.size) fail("anchor_integrity_failed");
+	return { heads, events, sealed };
 }
 
 function verificationSnapshot({ stateDb, anchorFile }) {
 	const files = [stateDb, `${stateDb}-wal`, anchorFile].map((path) =>
-		checkLocalPath(path, "file")
+		path === undefined ? undefined : checkLocalPath(path, "file")
 	);
 	return {
 		dbExists: files[0] !== undefined,
@@ -259,7 +335,11 @@ function openReadOnly(uri) {
 	}
 }
 
-function verifyReadOnly(paths, allowNew = false) {
+function inspectReadOnly(
+	paths,
+	inspect,
+	{ allowNew = false, requireShm = false } = {},
+) {
 	try {
 		const before = verificationSnapshot(paths);
 		if (!before.dbExists && (!allowNew || before.hasWal)) {
@@ -268,6 +348,12 @@ function verifyReadOnly(paths, allowNew = false) {
 		let db;
 		try {
 			if (before.dbExists) {
+				if (
+					requireShm && before.hasWal &&
+					!checkLocalPath(`${paths.stateDb}-shm`, "file")
+				) {
+					fail("anchor_integrity_failed");
+				}
 				// The writer addon cannot pass SQLite URI options; a plain read-only open can create sidecars.
 				// Immutable mode is only safe when there is no WAL content to read.
 				const uri = `${pathToFileURL(paths.stateDb).href}?${
@@ -275,11 +361,14 @@ function verifyReadOnly(paths, allowNew = false) {
 				}`;
 				db = openReadOnly(uri);
 			}
-			const heads = verifyChains(db, paths.anchorFile);
-			if (before.identity !== verificationSnapshot(paths).identity) {
-				fail("anchor_integrity_failed");
-			}
-			return heads;
+			const unchanged = () => {
+				if (before.identity !== verificationSnapshot(paths).identity) {
+					fail("anchor_integrity_failed");
+				}
+			};
+			const result = inspect(db, unchanged);
+			unchanged();
+			return result;
 		} finally {
 			db?.close();
 		}
@@ -290,27 +379,34 @@ function verifyReadOnly(paths, allowNew = false) {
 }
 
 export function verifyLocalEventLog(paths) {
-	return verifyReadOnly(validateLocalEventPaths(paths));
+	const safe = validateLocalEventPaths(paths);
+	return inspectReadOnly(
+		safe,
+		(db) => readLocalChains(db, safe.anchorFile).heads,
+	);
 }
 
-function appendAnchor(anchorFile, row) {
+function persistAnchorRecord(anchorFile, record, { resync = false } = {}) {
 	const created = !checkLocalPath(anchorFile, "file");
+	if (resync && created) fail("anchor_integrity_failed");
 	const parent = dirname(anchorFile);
 	if (created) mkdirSync(parent, { recursive: true, mode: 0o700 });
 	const fd = openSync(
 		anchorFile,
-		constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY |
+		(resync ? 0 : constants.O_CREAT) | constants.O_APPEND |
+			constants.O_WRONLY |
 			constants.O_NOFOLLOW | constants.O_NONBLOCK,
 		0o600,
 	);
 	try {
-		if (!fstatSync(fd).isFile()) fail("anchor_integrity_failed");
-		writeFileSync(fd, canonical(anchorEntry(row)));
+		const info = fstatSync(fd);
+		if (!info.isFile() || info.nlink !== 1) fail("anchor_integrity_failed");
+		if (!resync) writeFileSync(fd, canonical(record));
 		fsyncSync(fd);
 	} finally {
 		closeSync(fd);
 	}
-	if (created) {
+	if (created || "kind" in record) {
 		const dir = openSync(parent, safeRead | constants.O_DIRECTORY);
 		try {
 			fsyncSync(dir);
@@ -320,28 +416,52 @@ function appendAnchor(anchorFile, row) {
 	}
 }
 
-function writer(db, anchorFile, fault) {
-	const commit = db.transaction((input) => {
-		const { lane } = input;
-		const previous = db.prepare(
-			"SELECT seq, event_hash FROM events WHERE lane = ? ORDER BY seq DESC LIMIT 1",
-		).get(lane);
-		const event = {
-			...input,
-			seq: (previous?.seq ?? 0) + 1,
-			prev_hash: previous?.event_hash ?? genesis,
-		};
-		const row = eventSchema.parse({ ...event, event_hash: digest(event) });
-		db.prepare(
-			`INSERT INTO events VALUES (@lane, @seq, @event_kind, @period_key, @occurred_at,
+export function sealTransitionAnchor(
+	anchorFile,
+	{ destinationDigest, transitionedAt, sealed },
+) {
+	const record = sealSchema.parse({
+		schema_version: 1,
+		kind: "anchoring_transitioned",
+		destination_digest: destinationDigest,
+		sealed_at: transitionedAt,
+	});
+	try {
+		// A visible seal may have survived a process crash before its fsync.
+		persistAnchorRecord(anchorFile, record, { resync: sealed });
+	} catch {
+		fail("anchor_integrity_failed");
+	}
+}
+
+function insertEvent(db, input, shape) {
+	const { lane } = input;
+	const previous = db.prepare(
+		"SELECT seq, event_hash FROM events WHERE lane = ? ORDER BY seq DESC LIMIT 1",
+	).get(lane);
+	const event = {
+		...input,
+		seq: (previous?.seq ?? 0) + 1,
+		prev_hash: previous?.event_hash ?? genesis,
+	};
+	const row = shape.parse({ ...event, event_hash: digest(event) });
+	db.prepare(
+		`INSERT INTO events VALUES (@lane, @seq, @event_kind, @period_key, @occurred_at,
       @candidate_id, @observation_id, @result_status, @prev_hash, @event_hash)`,
-		).run(row);
+	).run(row);
+	return row;
+}
+
+function writer(db, { anchorFile, fault, pin }) {
+	const commit = db.transaction((input) => {
+		const row = insertEvent(db, input, eventSchema);
+		if (pin) insertPendingAnchor(db, pin, row);
 		return row;
 	});
 	return {
 		hasPeriod: (lane, period) =>
 			!!db.prepare(
-				"SELECT 1 FROM events WHERE lane = ? AND period_key = ?",
+				"SELECT 1 FROM events WHERE lane = ? AND period_key = ? AND event_kind <> 'anchoring_transitioned'",
 			).get(lane, period),
 		hasCandidate: (lane, id) =>
 			!!db.prepare(
@@ -356,9 +476,10 @@ function writer(db, anchorFile, fault) {
 			),
 		append(input) {
 			const row = commit.immediate(input);
+			if (pin) return row;
 			try {
 				fault?.();
-				appendAnchor(anchorFile, row);
+				persistAnchorRecord(anchorFile, anchorEntry(row));
 			} catch {
 				fail("anchor_integrity_failed");
 			}
@@ -386,29 +507,14 @@ function acquireLock(path) {
 	}
 }
 
-export async function withLocalEventLog(input, use, fault) {
-	const paths = validateLocalEventPaths(input);
-	const lock = `${paths.stateDb}.lock`;
+export async function withEventLogLock(stateDb, use, { create = false } = {}) {
+	if (!create && !checkLocalPath(stateDb, "file")) {
+		fail("anchor_integrity_failed");
+	}
+	const lock = `${stateDb}.lock`;
 	const fd = acquireLock(lock);
 	try {
-		await input.beforeVerify?.();
-		verifyReadOnly(paths, true);
-		const exists = !!checkLocalPath(paths.stateDb, "file");
-		const db = new Database(paths.stateDb, {
-			fileMustExist: exists,
-			timeout: 0,
-		});
-		try {
-			if (db.pragma("journal_mode = WAL", { simple: true }) !== "wal") {
-				fail("anchor_integrity_failed");
-			}
-			db.pragma("foreign_keys = ON");
-			db.pragma("synchronous = FULL");
-			if (!exists) db.transaction(() => db.exec(schema)).immediate();
-			return await use(writer(db, paths.anchorFile, fault));
-		} finally {
-			db.close();
-		}
+		return await use();
 	} finally {
 		try {
 			const owned = fstatSync(fd, { bigint: true });
@@ -420,4 +526,151 @@ export async function withLocalEventLog(input, use, fault) {
 			closeSync(fd);
 		}
 	}
+}
+
+export async function withEventLogWriter(
+	stateDb,
+	use,
+	{ create = false } = {},
+) {
+	const exists = !!checkLocalPath(stateDb, "file");
+	const db = new Database(stateDb, {
+		fileMustExist: exists || !create,
+		timeout: 0,
+	});
+	try {
+		if (db.pragma("journal_mode = WAL", { simple: true }) !== "wal") {
+			fail("anchor_integrity_failed");
+		}
+		db.pragma("foreign_keys = ON");
+		db.pragma("synchronous = FULL");
+		if (!exists) db.transaction(() => db.exec(schema)).immediate();
+		return await use(db);
+	} finally {
+		db.close();
+	}
+}
+
+export async function withLocalEventLog(input, use, fault) {
+	const paths = validateLocalEventPaths(input);
+	return await withEventLogLock(paths.stateDb, async () => {
+		await input.beforeVerify?.();
+		inspectReadOnly(paths, (db) => readLocalChains(db, paths.anchorFile), {
+			allowNew: true,
+		});
+		return await withEventLogWriter(
+			paths.stateDb,
+			(db) => use(writer(db, { anchorFile: paths.anchorFile, fault })),
+			{ create: true },
+		);
+	}, { create: true });
+}
+
+function mode(db) {
+	return db?.prepare("SELECT anchoring_mode FROM store_meta").get()
+		?.anchoring_mode ?? "local";
+}
+
+export function inspectTransitionSource(paths, destinationDigest) {
+	return inspectReadOnly(paths, (db, unchanged) => {
+		if (mode(db) === "anchored") fail("already_anchored");
+		return {
+			...readLocalChains(db, paths.anchorFile, destinationDigest),
+			unchanged,
+		};
+	}, { requireShm: true });
+}
+
+export function readAnchoredStore(db, destination) {
+	try {
+		return checkAnchorLedger(db, readEventChains(db, true), destination);
+	} catch (error) {
+		if (error instanceof ToolUpdateError) throw error;
+		return fail("anchor_integrity_failed");
+	}
+}
+
+export function requireRunningStore(store, knownStop = false) {
+	if (store.meta.stopped_reason !== null) {
+		fail(knownStop ? store.meta.stopped_reason : "anchor_integrity_failed");
+	}
+}
+
+export function inspectAnchoredStore(paths, destination) {
+	return inspectReadOnly(
+		paths,
+		(db, unchanged) => ({
+			...readAnchoredStore(db, destination),
+			unchanged,
+		}),
+		{
+			requireShm: true,
+		},
+	);
+}
+
+export function upgradeEventLog(db, anchorFile, destination, transitionedAt) {
+	const identity = pinnedIdentity(destination);
+	const destinationDigest = digest(identity);
+	db.transaction(() => {
+		if (!readLocalChains(db, anchorFile, destinationDigest).sealed) {
+			fail("anchor_integrity_failed");
+		}
+		db.exec(`ALTER TABLE events RENAME TO local_events;
+			${eventsTable(true)}
+			INSERT INTO events SELECT * FROM local_events;
+			DROP TABLE local_events;
+			${appendOnly}
+			DROP TABLE store_meta;
+			${anchoredTableSchema}`);
+		db.prepare(
+			`INSERT INTO store_meta VALUES (2, 'anchored', @repository_id, @issue_id,
+			@anchor_author_id, @destination_digest, @transitioned_at, NULL)`,
+		).run({
+			...identity,
+			destination_digest: destinationDigest,
+			transitioned_at: transitionedAt,
+		});
+		for (const product of lane.options) {
+			const row = insertEvent(db, {
+				lane: product,
+				event_kind: "anchoring_transitioned",
+				period_key: transitionedAt.slice(0, 10),
+				occurred_at: transitionedAt,
+				candidate_id: null,
+				observation_id: null,
+				result_status: "anchoring_transitioned",
+			}, transitionSchema);
+			insertPendingAnchor(db, identity, row);
+		}
+		readAnchoredStore(db, destination);
+	}).immediate();
+}
+
+export function validateOperationalEventPaths(input) {
+	if (input.anchorFile !== undefined) return validateLocalEventPaths(input);
+	return { stateDb: validateStateDbPath(input.stateDb) };
+}
+
+export async function withOperationalEventLog(input, use, fault) {
+	const paths = validateOperationalEventPaths(input);
+	return await withEventLogLock(paths.stateDb, async () => {
+		await input.beforeVerify?.();
+		const pin = inspectReadOnly(paths, (db) => {
+			if (mode(db) === "anchored") {
+				const store = readAnchoredStore(db);
+				requireRunningStore(store);
+				if (store.pending.length) fail("anchor_pending");
+				return store.pin;
+			}
+			if (paths.anchorFile === undefined) fail("invalid_arguments");
+			readLocalChains(db, paths.anchorFile);
+			return undefined;
+		}, { allowNew: true });
+		return await withEventLogWriter(
+			paths.stateDb,
+			(db) => use(writer(db, { ...paths, pin, fault })),
+			{ create: !pin },
+		);
+	}, { create: paths.anchorFile !== undefined });
 }
