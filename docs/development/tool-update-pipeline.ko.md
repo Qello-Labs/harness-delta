@@ -28,7 +28,8 @@ Codex CLI 또는 Claude Code의 현재 안정 릴리스를 찾고, 그 후보를
 호출자가 지정한 URL 매개변수는 쓰지 않습니다. 명시적으로 제공한 GitHub 토큰은 요청 헤더에서만
 사용하며 레코드에 보관하지 않습니다.
 
-로컬 래퍼는 `discover`, `assess`, `scheduled-discover`, `verify-event-log`만 허용합니다.
+로컬 래퍼는 `discover`, `assess`, `scheduled-discover`, `verify-event-log`, `notify-ops`,
+`confirm-ops-test`만 허용합니다.
 stdout에 JSON 한 줄만 출력하고 stderr에는 아무것도 출력하지 않습니다. npm을 쓸 때 이 보장을
 받으려면 `npm run --silent`를 사용하세요. `--silent`를 빼면 npm 자체 배너와 로컬 인자나
 경로가 포함될 수 있는 실패 메시지가 출력됩니다.
@@ -200,6 +201,36 @@ Claude Code는 `--product claude_code`를 사용합니다. 성공 여부와 관�
 한 줄을 확인할 수 있습니다. 렌더러는 작업을 설치하거나 로드하지 않으며, 작업은
 로드 시 실행하거나 실패 후 재시작하지 않습니다. 예약 탐색은 외부 쓰기, 알림 발송,
 원격 앵커링, 벤더 바이너리 실행을 하지 않으며 지원이나 허용을 주장하지 않습니다.
+
+## 운영 알림 보내기
+
+저장소와 이슈의 고정 ID, 승인 담당자의 사용자 ID와 로그인 이름을 담은 비공개 대상
+JSON 파일(`$dest`)을 명시적으로 제공하세요. 비공개 운영 저장소에 대한 최소
+`issues: write` 권한만 가진 전용 GitHub App의 설치 토큰을
+`HARNESS_DELTA_OPS_GITHUB_TOKEN`으로 제공하세요. 이 명령들은 `GITHUB_TOKEN`,
+`HARNESS_DELTA_GITHUB_TOKEN`, `gh` 설정을 읽지 않습니다.
+
+```sh
+npm run --silent tool-update:notify-ops -- --destination "$dest" --card "$card"
+node scripts/tool-update-command.mjs confirm-ops-test --destination "$dest" \
+  --task-id "$task_id" --task-nonce "$task_nonce" --issued-at "$issued_at"
+```
+
+`notify-ops`는 쓰기 전에 저장소의 숫자 ID와 비공개 여부, PR이 아닌 열린 이슈의
+숫자 ID, 전송할 정확한 UTF-8 바이트를 검사합니다. 고정된 사람 담당자를 확인하거나
+할당한 뒤 GitHub Mobile 알림을 위해 멘션합니다. `discovery_notice`와
+`delivery_test_task` 카드는 범위가 제한된 ID, 열거 값, 개수, 다이제스트, 버전,
+날짜, 고정 문구만 허용합니다. diff, 경로, 자유 텍스트, 비밀, 승인 명령은 거부합니다.
+
+실제 전달을 기록하려면 승인 담당자가 휴대폰에서 테스트 카드를 확인한 뒤
+`/done <task_id> <task_nonce>`만 정확히 답글로 남겨야 합니다. `confirm-ops-test`는
+이슈를 직접 읽고, 작업 발행 시점 이후에 고정된 사람이 남긴 일치하는 미편집 댓글만
+받아들입니다. 비밀 형태의 댓글이 있으면 해당 댓글을 출력하거나 원격으로 되돌려 보내지
+않고 로컬 `secret_incident_detected` 플래그만 설정합니다. 합성 테스트 확인은 실제
+휴대폰 알림의 증거가 아닙니다.
+
+이 명령들은 알림 전용입니다. 운영 상태 저장소는 로컬 앵커링 모드를 유지합니다. 권한을
+부여하는 이벤트나 앵커를 게시하지 않고, 실행을 시작하거나 지원 또는 허용을 주장하지 않습니다.
 
 ## 후보 평가
 
@@ -756,6 +787,14 @@ map revision, policy revision 중 하나가 현재와 다르면 자동 결과는
 | 2 | `difference_judgment_conflict` | 같은 작업을 참조하는 서로 다른 판단 |
 | 2 | `promotion_identity_mismatch`, `promotion_mapping_conflict`, `promotion_lineage_invalid` | 승격 입력의 식별자, 매핑 또는 선행 계보가 맞지 않음 |
 | 2 | `source_snapshot_unavailable`, `source_scope_changed`, `source_drift`, `observation_mismatch` | 소스 투영 실패, 검토된 범위 변경, 또는 입력이 서로 맞지 않음 |
+| 0 | `notification_delivered` | 비공개 이슈에서 투영된 알림 댓글을 받음 |
+| 0 | `delivery_confirmed` | 고정된 사람이 유효한 전달 테스트 답글을 남김 |
+| 2 | `delivery_pending` | 유효한 전달 테스트 답글을 찾지 못함 |
+| 2 | `invalid_destination` | 대상 레코드가 거부됨 |
+| 2 | `destination_not_private`, `destination_drift` | 대상이 비공개가 아니거나 고정된 식별 정보와 맞지 않음 |
+| 2 | `projection_rejected` | 카드, 전송 바이트, 또는 전달 테스트 입력이 투영 검사를 통과하지 못함 |
+| 2 | `auth_token_invalid` | 전용 운영 토큰이 없거나 형식이 잘못됨 |
+| 2 | `delivery_failed` | 제한이 적용된 GitHub 요청 또는 응답이 검사를 통과하지 못함 |
 | 2 | `internal_error` | 예기치 않은 로컬 실패이며 원문 예외는 출력하지 않음 |
 
 `discover`에서 대상보다 새 기준선은 실패 관측의 reasons에 `baseline_ahead`로 남고, stdout은

@@ -38,6 +38,7 @@
     "analysis:validate:confidence": "node scripts/confidence-validation-command.mjs",
     "tool-update:discover": "node scripts/tool-update-command.mjs discover",
     "tool-update:scheduled-discover": "node scripts/tool-update-command.mjs scheduled-discover",
+    "tool-update:notify-ops": "node scripts/tool-update-command.mjs notify-ops",
     "tool-update:assess": "node scripts/tool-update-command.mjs assess",
     "conformance": "node scripts/conformance-command.mjs runner",
     "profile:admit": "node scripts/conformance-command.mjs register"

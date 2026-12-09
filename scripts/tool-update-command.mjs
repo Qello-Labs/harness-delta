@@ -80,6 +80,60 @@ function scheduledProjection(z, exit, id, heads) {
 	]);
 }
 
+async function projectOpsResult(subcommand, result, z, exit, id) {
+	const { opsFailureCodes, opsIdSchema, opsTimestampSchema } = await import(
+		"./tool-update/ops-notification.mjs"
+	);
+	const positiveId = z.int().positive();
+	const destination = { repository_id: positiveId, issue_id: positiveId };
+	const failure = exit(
+		2,
+		z.strictObject({ status: z.enum(opsFailureCodes) }),
+	);
+	if (subcommand === "notify-ops") {
+		return z.union([
+			exit(
+				0,
+				z.strictObject({
+					...destination,
+					status: z.literal("notification_delivered"),
+					kind: z.enum(["discovery_notice", "delivery_test_task"]),
+					target_id: opsIdSchema,
+					comment_id: positiveId,
+					body_sha256: id,
+				}),
+			),
+			failure,
+		]).parse(result);
+	}
+	const confirmation = {
+		...destination,
+		task_id: opsIdSchema,
+		secret_incident_detected: z.boolean(),
+	};
+	return z.union([
+		exit(
+			0,
+			z.strictObject({
+				...confirmation,
+				status: z.literal("delivery_confirmed"),
+				comment_id: positiveId,
+				confirmed_at: opsTimestampSchema,
+			}),
+		),
+		exit(
+			2,
+			z.strictObject({
+				...confirmation,
+				status: z.literal("delivery_pending"),
+				comment_id: z.null(),
+				confirmed_at: z.null(),
+			}),
+		),
+		failure,
+	]).parse(result);
+}
+
 async function projectResult(subcommand, result) {
 	const { z } = await import("zod");
 	const id = z.string().length(64).regex(/^[a-f0-9]{64}$/);
@@ -93,6 +147,9 @@ async function projectResult(subcommand, result) {
 	});
 	const exit = (code, output) =>
 		z.strictObject({ exitCode: z.literal(code), output });
+	if (subcommand === "notify-ops" || subcommand === "confirm-ops-test") {
+		return await projectOpsResult(subcommand, result, z, exit, id);
+	}
 	if (subcommand === "scheduled-discover") {
 		return scheduledProjection(z, exit, id, heads).parse(result);
 	}
@@ -177,17 +234,16 @@ async function verifyCommand(args) {
 			},
 		};
 	} catch (error) {
-		const status =
-			error instanceof ToolUpdateError &&
+		const status = error instanceof ToolUpdateError &&
 				verifyFailureCodes.includes(error.code)
-				? error.code
-				: "internal_error";
+			? error.code
+			: "internal_error";
 		return { exitCode: 2, output: { status } };
 	}
 }
 
 async function runAllowed(subcommand, args, options) {
-	const { fetchImpl, now, root, toolUpdateRunner } = options;
+	const { fetchImpl, now, root, token, toolUpdateRunner } = options;
 	const runnerOptions = { fetchImpl, now, root };
 	if (toolUpdateRunner) {
 		return await toolUpdateRunner([subcommand, ...args], runnerOptions);
@@ -199,6 +255,12 @@ async function runAllowed(subcommand, args, options) {
 		return await runScheduledDiscovery(args, runnerOptions);
 	}
 	if (subcommand === "verify-event-log") return await verifyCommand(args);
+	if (subcommand === "notify-ops" || subcommand === "confirm-ops-test") {
+		const { runOpsCommand } = await import(
+			"./tool-update/ops-notification.mjs"
+		);
+		return await runOpsCommand(subcommand, args, { fetchImpl, token });
+	}
 	const { runToolUpdate } = await import("./tool-update.mjs");
 	return await runToolUpdate([subcommand, ...args], runnerOptions);
 }
@@ -212,7 +274,14 @@ export async function runToolUpdateCommand(argv, options = {}) {
 		}
 		const subcommand = argv[0];
 		if (
-			!["discover", "assess", "scheduled-discover", "verify-event-log"]
+			![
+				"discover",
+				"assess",
+				"scheduled-discover",
+				"verify-event-log",
+				"notify-ops",
+				"confirm-ops-test",
+			]
 				.includes(subcommand)
 		) {
 			return { exitCode: 2, output: { status: "invalid_arguments" } };
