@@ -36,6 +36,8 @@
     "prepack": "npm run build",
     "analysis:validate": "node scripts/analysis-validation-command.mjs",
     "analysis:validate:confidence": "node scripts/confidence-validation-command.mjs",
+    "tool-update:discover": "node scripts/tool-update-command.mjs discover",
+    "tool-update:assess": "node scripts/tool-update-command.mjs assess",
     "conformance": "node scripts/conformance-command.mjs runner",
     "profile:admit": "node scripts/conformance-command.mjs register"
   },

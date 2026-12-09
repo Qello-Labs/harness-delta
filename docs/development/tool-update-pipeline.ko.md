@@ -28,6 +28,10 @@ Codex CLI 또는 Claude Code의 현재 안정 릴리스를 찾고, 그 후보를
 호출자가 지정한 URL 매개변수는 쓰지 않습니다. 명시적으로 제공한 GitHub 토큰은 요청 헤더에서만
 사용하며 레코드에 보관하지 않습니다.
 
+npm 진입점은 로컬에서 수동으로 실행하는 `discover`와 `assess`만 허용합니다.
+스케줄러나 원격 워크플로를 추가하지 않고 벤더 바이너리를 실행하지 않으며, 지원이나 허용을
+보장하지 않습니다. 래퍼는 stdout에 JSON 한 줄만 출력하며 stderr에는 아무것도 출력하지 않습니다.
+
 도구는 계약 검토를 직접 수행하지 않습니다. 유지보수자가 수동으로 내린 판단을 기록하고 읽을 뿐입니다.
 적합성, 회귀, 허용, 기본값 승격은 이 파이프라인 밖의 별도 단계입니다.
 저장소 소유 [admitted Claude runner](tool-update-conformance.ko.md)는 합성 테스트 범위가
@@ -64,6 +68,15 @@ denial을 조회하지 않으며, 해시 전용 파일의 변경은 `source_scop
 입력 추가가 정확 지원이나 활성화를 바꾸지 않습니다.
 
 ## 후보 탐색
+
+npm 진입점을 사용하세요:
+
+```sh
+out="$HOME/tool-update-records/codex"
+npm run --silent tool-update:discover -- --product codex --out "$out"
+```
+
+또는 기존 명령을 직접 실행하세요:
 
 ```sh
 out="$HOME/tool-update-records/codex"
@@ -141,6 +154,19 @@ schema와 식별자는 바뀌지 않습니다. `metadata_reconciled`는 표시�
 과거 이력이나 실제 실행 호환성을 증명하지 않습니다.
 
 ## 후보 평가
+
+npm 진입점을 사용하세요:
+
+```sh
+candidate_id="<id from discover>"
+observation_id="<id from discover>"
+npm run --silent tool-update:assess -- \
+  --manifest "$out/candidates/$candidate_id.json" \
+  --observation "$out/observations/$observation_id.json" \
+  --out "$out"
+```
+
+또는 기존 명령을 직접 실행하세요:
 
 ```sh
 candidate_id="<id from discover>"
@@ -668,6 +694,7 @@ map revision, policy revision 중 하나가 현재와 다르면 자동 결과는
 | 2 | `discovery_incomplete` | 선택한 릴리스 누락, 예산 소진, 재검증 중 변경 |
 | 2 | `metadata_conflict` | 릴리스 식별, 태그 해석, 무결성이 서로 충돌 |
 | 2 | `invalid_arguments` | 알 수 없는 명령 또는 누락된 옵션 |
+| 2 | `unsupported_node` | npm 진입점에는 Node 24 또는 26이 필요함 |
 | 2 | `invalid_record`, `record_too_large`, `record_conflict`, `record_read_failed`, `record_write_failed`, `unsafe_output` | 로컬 레코드 입력 또는 저장 실패 |
 | 2 | `invalid_baseline`, `baseline_ahead` | 기준선 거부 |
 | 2 | `invalid_review` | 검토 레코드가 잘못되었거나 고정 규칙을 어김 |
