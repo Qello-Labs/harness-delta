@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -167,7 +168,7 @@ function claimR3(steps = [r2, r3]) {
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(process.cwd(), 'node_modules', '.p2a-generations-'));
+  dir = mkdtempSync(join(realpathSync(tmpdir()), 'p2a-generations-'));
   const reviewChannelDir = join(dir, 'review');
   mkdirSync(reviewChannelDir);
   clock = createFakeClock('2026-03-02T12:00:00Z');

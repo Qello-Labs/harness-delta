@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -83,7 +84,7 @@ function prepareClaim() {
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(process.cwd(), 'node_modules', '.p2a-anchors-'));
+  dir = mkdtempSync(join(realpathSync(tmpdir()), 'p2a-anchors-'));
   sink = createFakeGitHubSink({ clock, destination });
   options = {
     path: join(dir, 'synthetic.sqlite'),

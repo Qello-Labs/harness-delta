@@ -31,12 +31,13 @@ type Failed = EventFields & {
 export type ScheduledDiscoveryResult =
   | { readonly exitCode: 0; readonly output: Reconciled }
   | { readonly exitCode: 2; readonly output: Failed | { readonly status: ScheduledFailureCode } };
-export type LaunchdOptions = LocalEventPaths & {
+export type LaunchdOptions = Omit<LocalEventPaths, 'anchorFile'> & {
   readonly label: string;
   readonly product: Product;
   readonly nodePath: string;
   readonly repoRoot: string;
   readonly outDir: string;
+  readonly anchorFile?: string;
   readonly standardOutPath: string;
   readonly standardErrorPath: string;
   readonly baselinePath?: string;
