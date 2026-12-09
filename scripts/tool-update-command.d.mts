@@ -1,4 +1,6 @@
 import type { ToolUpdateOptions } from './tool-update.mjs';
+import type { EventLogHeads } from './tool-update/event-log.mjs';
+import type { ScheduledDiscoveryResult } from './tool-update/scheduled-discovery.mjs';
 
 export interface ToolUpdateCommandOptions extends ToolUpdateOptions {
   readonly nodeMajor?: number;
@@ -38,6 +40,8 @@ type FailureStatus =
   | 'internal_error';
 
 export type ToolUpdateCommandResult =
+  | ScheduledDiscoveryResult
+  | { readonly exitCode: 0; readonly output: { readonly status: 'event_log_verified'; readonly anchoring_mode: 'local'; readonly lanes: EventLogHeads } }
   | { readonly exitCode: 0; readonly output: DiscoveryFields & { readonly status: 'metadata_reconciled'; readonly candidate_id: string } }
   | { readonly exitCode: 0; readonly output: { readonly status: 'assessment_created'; readonly assessment_id: string } }
   | {

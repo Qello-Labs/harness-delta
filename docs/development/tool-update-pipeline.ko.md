@@ -23,14 +23,15 @@ Codex CLI 또는 Claude Code의 현재 안정 릴리스를 찾고, 그 후보를
   승격 proposal로 바꿉니다([승격 명령](#승격-명령) 참고).
 
 아무것도 설치하지 않고 벤더 바이너리도 실행하지 않습니다. 세션, 사용자 데이터베이스, 도구
-설정을 읽지 않으며 허용, 기본값, CI, 추적 파일도 바꾸지 않습니다. 네트워크 요청은 `discover`와
-`collect-difference-evidence`만 보냅니다. 두 명령 모두 공식 엔드포인트에 고정된 읽기 요청만 보내고,
+설정을 읽지 않으며 허용, 기본값, CI, 추적 파일도 바꾸지 않습니다. `discover`, `scheduled-discover`,
+`collect-difference-evidence`는 공식 엔드포인트에 고정된 읽기 요청만 보내고,
 호출자가 지정한 URL 매개변수는 쓰지 않습니다. 명시적으로 제공한 GitHub 토큰은 요청 헤더에서만
 사용하며 레코드에 보관하지 않습니다.
 
-npm 진입점은 로컬에서 수동으로 실행하는 `discover`와 `assess`만 허용합니다.
-스케줄러나 원격 워크플로를 추가하지 않고 벤더 바이너리를 실행하지 않으며, 지원이나 허용을
-보장하지 않습니다. 래퍼는 stdout에 JSON 한 줄만 출력하며 stderr에는 아무것도 출력하지 않습니다.
+로컬 래퍼는 `discover`, `assess`, `scheduled-discover`, `verify-event-log`만 허용합니다.
+stdout에 JSON 한 줄만 출력하고 stderr에는 아무것도 출력하지 않습니다. npm을 쓸 때 이 보장을
+받으려면 `npm run --silent`를 사용하세요. `--silent`를 빼면 npm 자체 배너와 로컬 인자나
+경로가 포함될 수 있는 실패 메시지가 출력됩니다.
 
 도구는 계약 검토를 직접 수행하지 않습니다. 유지보수자가 수동으로 내린 판단을 기록하고 읽을 뿐입니다.
 적합성, 회귀, 허용, 기본값 승격은 이 파이프라인 밖의 별도 단계입니다.
@@ -127,7 +128,7 @@ GitHub와 npm에 걸친 원자적 스냅샷이 아니므로 그렇게 설명하�
 [출발 IP별 시간당 60회](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)이며,
 재검증과 태그 해석도 요청을 소비합니다. 로컬의 512개 응답 상한이 업스트림 할당량을 늘리지는
 않습니다. `rate_limited`이면 탐색은 불완전하게 남습니다.
-자동 재시도나 자격 증명 탐색은 하지 않습니다. 두 네트워크 명령은 선택적인 환경 변수
+자동 재시도나 자격 증명 탐색은 하지 않습니다. 네트워크 명령은 선택적인 환경 변수
 `HARNESS_DELTA_GITHUB_TOKEN`만 읽습니다. 비어 있지 않은 값은 `https://api.github.com`에만
 Bearer authorization 헤더를 보내도록 명시적으로 선택합니다. npm이나 거부한 cross-origin
 redirect에는 보내지 않습니다. `GITHUB_TOKEN`, `gh` 설정과 keychain은 읽지 않습니다.
@@ -152,6 +153,53 @@ ID나 진단에 포함하지 않으며, 응답이 같으면 인증 유무와 관
 과거 레코드 형식을 나타낼 뿐 검증 범위에 대한 인증된 증거는 아닙니다. 후보의
 schema와 식별자는 바뀌지 않습니다. `metadata_reconciled`는 표시된 범위만 증명하며 전체
 과거 이력이나 실제 실행 호환성을 증명하지 않습니다.
+
+## 로컬 탐색 예약
+
+비공개 로컬 경로를 사용하세요. 두 제품이 데이터베이스를 공유하게 하고, 앵커 파일은
+데이터베이스 디렉터리 밖에 두세요.
+
+```sh
+out="$HOME/tool-update-records"
+state_db="$HOME/tool-update-state/discovery.sqlite"
+anchor_file="$HOME/tool-update-anchor/discovery.jsonl"
+npm run --silent tool-update:scheduled-discover -- --product codex --out "$out" \
+  --state-db "$state_db" --anchor-file "$anchor_file" --retain-observations 30
+node scripts/tool-update-command.mjs verify-event-log --state-db "$state_db" --anchor-file "$anchor_file"
+```
+
+Claude Code는 `--product claude_code`를 사용합니다. 성공 여부와 관계없이 제품당 UTC 하루
+한 번의 탐색 기회를 사용합니다. 자동 재시도는 없으며, 다른 실행이 진행 중이면 조회 전에
+중단합니다. 다음 날 동일한 후보 ID를 찾으면 새 관측과 함께 `discovery_deduplicated`,
+`wake: false`를 반환합니다. 새 후보는 `candidate_detected`, `wake: true`를 반환합니다.
+메타데이터 확인에 실패하면 `discovery_failed`를 기록하고 저장소에 쓸 수 있으면 실패
+관측을 남깁니다. 레코드 기록에 실패해도 해당 날짜의 탐색 기회는 소진되지만 후보를
+발견한 것으로 기록하지 않습니다. 이전 성공이 실패를 대신하지 않습니다. `wake`는
+로컬 출력 필드이며 알림이 아닙니다.
+
+보존 대상은 최신 `--retain-observations`개 관측(기본 30, 범위 1–3650), 현재 관측,
+그리고 최초 발견 이벤트가 참조하는 모든 관측입니다. 참조되지 않는 오래된 관측 파일만
+삭제합니다. 후보 파일, 이벤트 행, 앵커는 삭제하지 않습니다. 삭제 작업에 실패해도
+앵커에 기록된 결과는 `observations_pruned: 0`과 함께 반환합니다.
+
+로컬 SQLite WAL 로그는 제품별 이벤트를 해시 체인으로 연결하고 별도의 로컬 앵커에
+이벤트마다 일치하는 한 줄을 추가합니다. 예약 실행이 진행 중이지 않을 때
+`verify-event-log`를 별도로 실행하세요. 이 명령은 읽기 전용으로 두 레인을 검증합니다.
+로컬 앵커링은 두 사본을 함께 되돌리는 롤백까지 막지는 못합니다.
+
+중단된 실행 이후 `concurrent_run_active`가 발생하면 예약을 일시 중지하고, 예약 탐색
+프로세스가 실행 중이지 않은지 확인한 뒤 `<state-db>.lock`을 제거하세요. 예약을
+재개하기 전에 `verify-event-log`를 실행하세요. 불일치, 롤백 또는 유실 등으로
+`anchor_integrity_failed`가 나오면 예약을 중지한 상태로 데이터베이스와 외부 앵커
+파일을 점검하세요. 두 레인 모두 조회 전에 중단하며 자동 복구하지 않습니다.
+
+`renderLaunchdPlist`는 Node를 직접 호출하는 macOS 일일 달력 작업(기본 현지 시간
+09:00)을 렌더링합니다. `standardOutPath`와 `standardErrorPath`에는 데이터베이스 및
+레코드 디렉터리 밖에 있는 기존 비공개 로컬 디렉터리의 서로 다른 절대 파일 경로를
+지정하세요. 표준 출력 파일에서 이벤트 기록 전 실패를 포함해 실행마다 남긴 JSON
+한 줄을 확인할 수 있습니다. 렌더러는 작업을 설치하거나 로드하지 않으며, 작업은
+로드 시 실행하거나 실패 후 재시작하지 않습니다. 예약 탐색은 외부 쓰기, 알림 발송,
+원격 앵커링, 벤더 바이너리 실행을 하지 않으며 지원이나 허용을 주장하지 않습니다.
 
 ## 후보 평가
 
@@ -682,6 +730,10 @@ map revision, policy revision 중 하나가 현재와 다르면 자동 결과는
 | 종료 | 상태 | 의미 |
 | --- | --- | --- |
 | 0 | `metadata_reconciled` | 탐색이 끝나고 후보를 씀 |
+| 0 | `event_log_verified` | 두 로컬 이벤트 레인이 앵커와 일치함 |
+| 2 | `quota_exceeded` | 이 제품은 해당 UTC 날짜에 이미 탐색을 시도했음 |
+| 2 | `concurrent_run_active` | 실행 중인 작업이 로컬 탐색 잠금을 보유하거나 중단된 실행의 잠금이 남아 있음 |
+| 2 | `anchor_integrity_failed` | 이벤트 로그 또는 앵커의 무결성을 확인할 수 없어 두 레인 모두 중단함 |
 | 0 | `assessment_created` | 정적 평가를 씀 |
 | 0 | `review_recorded` | 계약 검토 레코드를 게시함 |
 | 0 | `difference_job_created` | 차이 작업을 게시함 |
