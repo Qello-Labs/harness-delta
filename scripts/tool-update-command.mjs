@@ -25,6 +25,60 @@ const assessmentFailureCodes = [
 	"difference_identity_mismatch",
 	"difference_judgment_conflict",
 ];
+const scheduledFailureCodes = [
+	...localFailureCodes,
+	"quota_exceeded",
+	"concurrent_run_active",
+	"anchor_integrity_failed",
+];
+const verifyFailureCodes = [
+	"anchor_integrity_failed",
+	"unsafe_output",
+	"invalid_arguments",
+	"internal_error",
+];
+
+function scheduledProjection(z, exit, id, heads) {
+	const fields = {
+		lane: z.enum(["codex", "claude_code"]),
+		seq: z.int().positive(),
+		event_hash: id,
+		period_key: z.iso.date(),
+		observation_id: id,
+		heads,
+		observations_pruned: z.int().nonnegative(),
+	};
+	const success = (event_kind, wake) =>
+		exit(
+			0,
+			z.strictObject({
+				...fields,
+				status: z.literal("metadata_reconciled"),
+				event_kind: z.literal(event_kind),
+				wake: z.literal(wake),
+				candidate_id: id,
+			}),
+		);
+	return z.union([
+		success("candidate_detected", true),
+		success("discovery_deduplicated", false),
+		exit(
+			2,
+			z.strictObject({
+				...fields,
+				status: z.enum([
+					"release_mismatch",
+					"discovery_incomplete",
+					"metadata_conflict",
+				]),
+				event_kind: z.literal("discovery_failed"),
+				wake: z.literal(false),
+				candidate_id: z.null(),
+			}),
+		),
+		exit(2, z.strictObject({ status: z.enum(scheduledFailureCodes) })),
+	]);
+}
 
 async function projectResult(subcommand, result) {
 	const { z } = await import("zod");
@@ -39,6 +93,26 @@ async function projectResult(subcommand, result) {
 	});
 	const exit = (code, output) =>
 		z.strictObject({ exitCode: z.literal(code), output });
+	if (subcommand === "scheduled-discover") {
+		return scheduledProjection(z, exit, id, heads).parse(result);
+	}
+	if (subcommand === "verify-event-log") {
+		const head = z.strictObject({
+			seq: z.int().nonnegative(),
+			head_hash: id,
+		});
+		return z.union([
+			exit(
+				0,
+				z.strictObject({
+					status: z.literal("event_log_verified"),
+					anchoring_mode: z.literal("local"),
+					lanes: z.strictObject({ codex: head, claude_code: head }),
+				}),
+			),
+			exit(2, z.strictObject({ status: z.enum(verifyFailureCodes) })),
+		]).parse(result);
+	}
 	if (subcommand === "discover") {
 		return z.union([
 			exit(
@@ -86,6 +160,49 @@ async function projectResult(subcommand, result) {
 	]).parse(result);
 }
 
+async function verifyCommand(args) {
+	const { ToolUpdateError } = await import("./tool-update/manifest.mjs");
+	const { parseEventLogArgs } = await import(
+		"./tool-update/scheduled-discovery.mjs"
+	);
+	const { verifyLocalEventLog } = await import("./tool-update/event-log.mjs");
+	try {
+		const lanes = verifyLocalEventLog(parseEventLogArgs(args));
+		return {
+			exitCode: 0,
+			output: {
+				status: "event_log_verified",
+				anchoring_mode: "local",
+				lanes,
+			},
+		};
+	} catch (error) {
+		const status =
+			error instanceof ToolUpdateError &&
+				verifyFailureCodes.includes(error.code)
+				? error.code
+				: "internal_error";
+		return { exitCode: 2, output: { status } };
+	}
+}
+
+async function runAllowed(subcommand, args, options) {
+	const { fetchImpl, now, root, toolUpdateRunner } = options;
+	const runnerOptions = { fetchImpl, now, root };
+	if (toolUpdateRunner) {
+		return await toolUpdateRunner([subcommand, ...args], runnerOptions);
+	}
+	if (subcommand === "scheduled-discover") {
+		const { runScheduledDiscovery } = await import(
+			"./tool-update/scheduled-discovery.mjs"
+		);
+		return await runScheduledDiscovery(args, runnerOptions);
+	}
+	if (subcommand === "verify-event-log") return await verifyCommand(args);
+	const { runToolUpdate } = await import("./tool-update.mjs");
+	return await runToolUpdate([subcommand, ...args], runnerOptions);
+}
+
 export async function runToolUpdateCommand(argv, options = {}) {
 	try {
 		const nodeMajor = options.nodeMajor ??
@@ -94,20 +211,16 @@ export async function runToolUpdateCommand(argv, options = {}) {
 			return { exitCode: 2, output: { status: "unsupported_node" } };
 		}
 		const subcommand = argv[0];
-		if (subcommand !== "discover" && subcommand !== "assess") {
+		if (
+			!["discover", "assess", "scheduled-discover", "verify-event-log"]
+				.includes(subcommand)
+		) {
 			return { exitCode: 2, output: { status: "invalid_arguments" } };
 		}
 
-		const { fetchImpl, now, root, toolUpdateRunner } = options;
-		const runner = toolUpdateRunner ??
-			(await import("./tool-update.mjs")).runToolUpdate;
 		return await projectResult(
 			subcommand,
-			await runner([subcommand, ...argv.slice(1)], {
-				fetchImpl,
-				now,
-				root,
-			}),
+			await runAllowed(subcommand, argv.slice(1), options),
 		);
 	} catch {
 		return { exitCode: 2, output: { status: "internal_error" } };

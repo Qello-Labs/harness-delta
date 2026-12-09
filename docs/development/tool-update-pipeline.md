@@ -27,15 +27,15 @@ isn't admission, and none of these records changes a default.
 
 It won't install anything or run a vendor binary. It also doesn't read sessions,
 the user database, or tool configuration, and it never changes admission, defaults,
-CI, or tracked files. Only `discover` and `collect-difference-evidence` make network
-requests. Both send fixed read requests to official endpoints, with no
+CI, or tracked files. `discover`, `scheduled-discover`, and `collect-difference-evidence`
+send fixed read requests to official endpoints, with no
 caller-supplied URL parameters. An explicitly supplied GitHub token is used only
 in request headers and is never retained in records.
 
-The npm entries allow only `discover` and `assess` and are for local manual use.
-They add no scheduler or remote workflow, run no vendor binary, and make no
-support or admission claim. The wrapper prints one JSON line to stdout and
-nothing to stderr.
+The local wrapper allows only `discover`, `assess`, `scheduled-discover`, and
+`verify-event-log`. It prints one JSON line to stdout and nothing to stderr.
+With npm, use `npm run --silent` for this guarantee. Without `--silent`, npm
+prints its own banner and failure lines that can include local arguments or paths.
 
 The tool never performs a contract review. It only records and reads a maintainer's
 manual judgments. Conformance, regression, admission, and default promotion are
@@ -142,7 +142,7 @@ GitHub's unauthenticated primary limit is
 [60 requests per hour per originating IP](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
 Revalidation and tag resolution also consume requests. The local 512-response
 ceiling does not grant that much upstream quota; `rate_limited` leaves discovery incomplete.
-There is no automatic retry or credential discovery. Both network commands read
+There is no automatic retry or credential discovery. The network commands read
 only the optional `HARNESS_DELTA_GITHUB_TOKEN` environment variable. A non-empty
 value opts in to a Bearer authorization header on `https://api.github.com` only;
 npm and refused cross-origin redirects never receive it. `GITHUB_TOKEN`, `gh`
@@ -171,6 +171,61 @@ Legacy schema-1 observations and assessments remain readable without rewriting
 them. The legacy scope label reflects the old record format, not authenticated
 proof of its coverage. Candidate schema and identity are unchanged. `metadata_reconciled` proves
 only the labeled scope, not full historical coverage or runtime compatibility.
+
+## Schedule local discovery
+
+Use private local paths. Share the database between both products and keep the
+anchor file outside the database directory.
+
+```sh
+out="$HOME/tool-update-records"
+state_db="$HOME/tool-update-state/discovery.sqlite"
+anchor_file="$HOME/tool-update-anchor/discovery.jsonl"
+npm run --silent tool-update:scheduled-discover -- --product codex --out "$out" \
+  --state-db "$state_db" --anchor-file "$anchor_file" --retain-observations 30
+node scripts/tool-update-command.mjs verify-event-log --state-db "$state_db" --anchor-file "$anchor_file"
+```
+
+Use `--product claude_code` for Claude Code. A successful or failed discovery
+consumes the product's one attempt per UTC day. There are no automatic retries,
+and an active run blocks another run before it fetches. Across days, an existing
+candidate ID produces `discovery_deduplicated` with `wake: false` and a new
+observation. A new candidate produces `candidate_detected` with `wake: true`.
+A failed metadata check produces `discovery_failed` and writes a failed
+observation when storage is writable. If record publication fails, the attempt
+still consumes the day's quota but does not mark the candidate as detected.
+No earlier success replaces a failure. `wake` is a local output field, not a
+notification.
+
+Retention keeps the newest `--retain-observations` records (default 30, range
+1–3650), the current observation, and all observations referenced by first
+detections. Only older unreferenced observation files are pruned. Candidate files,
+event rows, and the anchor are not pruned. If pruning fails, the anchored result
+is still returned with `observations_pruned: 0`.
+
+The local SQLite WAL log hash-chains each product's events and appends one
+matching line per event to the separate local anchor. Run the standalone
+`verify-event-log` while no scheduled run is active. It is read-only and
+verifies both lanes. Local anchoring does not protect against a coordinated
+rollback of both copies.
+
+If an interrupted run leaves `concurrent_run_active`, pause the schedule and
+confirm no scheduled discovery process is running before removing
+`<state-db>.lock`. Then run `verify-event-log` before resuming the schedule.
+If it reports `anchor_integrity_failed` (for example, after a mismatch,
+rollback, or loss), keep the schedule paused and inspect the database and the
+external anchor file. Both lanes stop before fetching; there is no automatic
+repair.
+
+`renderLaunchdPlist` renders a macOS daily calendar job (09:00 local time by
+default) that invokes Node directly. Supply `standardOutPath` and
+`standardErrorPath` as distinct absolute file paths in an existing private
+local directory outside the database and record directories. Read the stdout
+file for the one-line JSON result from each invocation, including failures
+before an event is written. The renderer neither installs nor loads the job,
+and the job does not run on load or restart on failure. Scheduling makes no
+external writes, sends no notifications, uses no remote anchoring, runs no
+vendor binary, and makes no support or admission claim.
 
 ## Assess a candidate
 
@@ -747,6 +802,10 @@ local paths are never printed.
 | Exit | Status | Meaning |
 | --- | --- | --- |
 | 0 | `metadata_reconciled` | Discovery finished and wrote a candidate |
+| 0 | `event_log_verified` | Both local event lanes match the anchor |
+| 2 | `quota_exceeded` | This product already attempted discovery on this UTC day |
+| 2 | `concurrent_run_active` | The local discovery lock belongs to an active run or remains after an interrupted run |
+| 2 | `anchor_integrity_failed` | Event log or anchor integrity could not be established; both lanes stop |
 | 0 | `assessment_created` | Static assessment written |
 | 0 | `review_recorded` | Contract review record published |
 | 0 | `difference_job_created` | Difference job published |
