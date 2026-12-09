@@ -257,9 +257,10 @@ or worktree must reconstruct context or receive an explicitly selected handoff.
 
 ## CI
 
-Pull requests and pushes to `main` run four independent Node 24 jobs on macOS:
-static checks (privacy, lint, types) and process-budget tests each have a
-15-minute timeout; default tests run in two shards, each with a 25-minute timeout.
+Pull requests and pushes to `main` run four independent Node 24 jobs:
+static checks (privacy, lint, types) run on Linux; process-budget tests and both
+default test shards run on macOS. Static checks have a 15-minute timeout;
+process-budget tests and each default test shard have a 25-minute timeout.
 All four start independently; a failed job does not cancel its siblings.
 Each test job runs `npm ci` and `npm run build` on its own
 runner before selecting its Vitest project. No `dist/`, UI assets or installed

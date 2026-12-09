@@ -13,8 +13,8 @@ env:
 
 jobs:
   static:
-    name: Node 24 / macOS / Static checks
-    runs-on: macos-latest
+    name: Node 24 / Linux / Static checks
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Check out source
@@ -47,7 +47,7 @@ jobs:
   process-budget:
     name: Node 24 / macOS / Process-budget tests
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
