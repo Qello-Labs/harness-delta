@@ -50,7 +50,7 @@ Local commits run the Husky `pre-commit` and `commit-msg` hooks described in
 type checks, related-test or full-suite Vitest runs, and commitlint; Markdown-only
 root/`docs/` changes skip build and tests). Hooks check the working tree (only the
 privacy guard and changed-path selection read the index) and can be bypassed. CI runs
-the full gate explicitly on Node 24 only, not Node 26. A passing hook does not replace
+the [CI jobs](../../CONTRIBUTING.md#ci) on Node 24 only, not the full local `npm run check`. A passing hook does not replace
 the full `npm run check`, independent review, or handoff records.
 
 Acceptance table:
