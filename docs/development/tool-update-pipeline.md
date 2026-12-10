@@ -977,6 +977,175 @@ The stop boundary is **anchored operation**. A first live anchor requires
 separate approval; no live runs, vendor trials, pushes, PRs, or support or
 admission claims are authorized here.
 
+## P2b delivery gate
+
+The delivery gate decides whether Delivery may merge a proposal. It accepts only an
+exact head: the reviewed tree, base and head commit must match what was tested and
+reviewed, and any new push invalidates the earlier decision. The tested base must
+be enforced by the server through branch protection. A local check alone doesn't
+satisfy it.
+
+Each PR type has its own path allowlist. Control-plane modules, control-plane tests
+(`tests/tool-update-p<N>-*.test.ts`) and CI workflow files are never allowlisted for
+an `offline_proposal`, so a proposal can't change the gate that judges it.
+Three legacy control-plane test paths that don't follow the `p<N>` naming are
+excluded explicitly as well: `tests/tool-update-event-log.test.ts`,
+`tests/tool-update-ops-notification.test.ts` and
+`tests/tool-update-scheduled-discovery.test.ts`.
+
+Defaults stay conservative. Under D11, offline proposals don't open public PRs before
+P3. Under D12, branch protection waits on an Admin and automated merge stays blocked.
+The gate is a synthetic, offline check here; it makes no live GitHub writes.
+
+## P3a keyless containment
+
+P3a builds the containment pieces a trial would run inside, without any credential.
+`hd-runner-codex` and `hd-runner-claude` stay separate, and each run gets its own
+private roots.
+
+The macOS `pf` rules are render-only. They allow a runner's TCP only to the loopback
+proxy port and block UDP. Rendering doesn't load the rules, and nothing here runs `pfctl`,
+`sudo` or changes OS accounts. The rules don't cover ICMP or ICMPv6. Before host
+activation, compensating ICMP/ICMPv6 controls must be in place and verified on the
+host; that is a stated precondition, not something P3a has done.
+
+The launcher owns a fresh CONNECT proxy on `127.0.0.1` for each run. It allows only
+the manifest's destinations, a bounded tunnel count and a tunnel deadline, and the
+launcher closes it after the run. Teardown proof is process-group based: it shows
+the launched process group is gone. It doesn't prove that a descendant which left
+the group under the same UID was stopped, so treat that case as a known limit.
+
+The R2 probe is synthetic and expects the backend to be denied. A bounded residue
+scan hashes credential-shaped values in the run's roots and compares them with the
+released key's SHA-256 digest. It never stores raw values and reads only within its
+size and file limits.
+
+Cleanup uncertainty, residue or a proxy failure quarantines the shared host, which
+blocks both lanes. Only an independent `hd-reviewer` clearance lifts it.
+
+## P3b credentialed trial runner
+
+P3b adds the runtime for card-approved credentialed trials. Here it's implemented
+and tested with synthetic credentials, loopback targets and Node child processes
+only. No live vendor trial has run, and this guide documents no command that starts
+one. A first live trial needs host activation and its own approval.
+
+The cycle per product is B0, R2, independent R2 review, R3, then independent R3
+evidence review. R3 is refused unless B0 was acquired, R2 met its fixed criteria
+digest and an `hd-reviewer` of a different model family approved the R2 evidence.
+Only the bound trial executor can launch or certify those steps. It checks
+quarantine before every launch.
+
+### Batch broker
+
+A human creates, enters, revokes and confirms each credential (D3). Automated
+issuance and automated usage reads stay blocked. The broker binds a credential to
+one lane, vendor project and card, and rejects it on another lane. It holds the raw
+value only in memory and retains only its SHA-256 digest for identity and residue
+checking. Snapshots, receipts and errors never include the raw value.
+
+The unit of authority is one card's R3 batch. Steps run in manifest order (for
+Codex, `normal` then `cache_repeat`). The next step runs only if the previous one
+succeeded and its local cleanup proof passed. Completion, an early stop, failure,
+expiry or abandonment ends the batch and drops the secret reference. A continuation
+after an early stop is refused with `batch_ended_no_continuation`.
+
+Local cleanup and vendor-side invalidation are separate. After a batch ends, the
+lane stays `vendor_invalidation_pending` until a human confirms the invalidation
+through a `/done` task. For Claude Code OAuth (D5), deleting the local config
+directory only records local cleanup; the vendor sign-out or revocation still needs
+its own confirmation before the next Claude batch.
+
+### Exposure and budget gates
+
+Each R3 route needs a reviewed maximum-exposure analysis bound to the lane, route,
+card, scope digest and manifest digest. Its bound combines two kinds of limits.
+The first is the preventive transport and process limits the runner enforces itself:
+destinations, tunnels, deadlines, wall time, model, effort, invocation count and
+in-flight limits. The second is two route hard limits that the runner can't
+enforce, so they're enforced outside it (for example by the vendor project or a
+gateway) and attested by the reviewer: `max_request_starts_per_slot` and
+`max_tokens_per_request`. Both are bound to the analysis's `evidence_digest`, the
+digest of the reviewed evidence that shows they're enforced. Changed evidence means
+a new digest and a new review. Counter stops, token stops and delayed vendor monthly limits are
+observational. They react after usage happens, so they can't serve as the bound.
+Dollar-billed routes also need a confirmed price basis, a known billing principal
+and an enforceable vendor limit. The analysis is refused if its worst case exceeds
+the ledger reservation or the card's approved limit, even when the monthly balance
+is larger.
+
+Settlement at $0 is narrow. A clean R3 outcome settles its ledger reservation to
+$0 only on a synthetic loopback route, which can't reach a vendor. No non-loopback
+route is admitted yet. Before one is, a clean credentialed claim on it must keep its
+reservation until it's reconciled, either by a reviewed settlement through
+`reconcileTrialSettlement` or by a later `/mtd` observation that accounts for it. A
+clean exit alone never proves zero spend.
+
+For dollar-billed routes, a human types a fresh `/mtd` observation (D9). It must
+match the card, billing principal and currency, have `observed_at` no later than the
+comment time, and be at most 30 minutes old at both claim and final launch check.
+A stale value returns `mtd_stale_recheck_required` without repeating B0 or R2.
+If it goes stale after dispatch intent, the old permit stays consumed. Recovery
+needs vendor invalidation, a fresh observation, and a new approved R3 batch
+bound to the same still-current keyless evidence.
+
+The default D8 policy allows $10.00 per month in total, all of it on `codex`, and
+$0.00 on `claude_code`. Each lane gets at most 4 R3 batches a month, 8 in total.
+The control plane allows up to 6 wakes per hour and 200,000 tokens per UTC day
+per lane, and 20 turns per UTC day across both lanes.
+Claude Code OAuth runs under a non-dollar envelope: a named subscription account,
+at most 2 scenarios and 10 minutes of wall time per batch, 4 batches a month, and an
+observational 50,000-token stop per batch. Worst-case cost and run count are
+reserved at claim. An uncertain outcome stays reserved at worst case across a period
+rollover until it's reconciled. Caps never grow automatically; a change needs a
+separate cap card and a human merge.
+
+### Shared-host quarantine
+
+Credentialed launches require a private quarantine state file, written atomically.
+Before releasing a credential the launcher records cleanup as pending. Only matching
+cleanup proof from that launcher can clear the pending marker routinely. A restart
+doesn't lift it.
+
+The state file is provisioned once, offline, with the
+`initializeQuarantineStateFile(stateFile)` helper. It's a module function, not a CLI
+command. It writes `{ quarantined: false }` with mode `0600` into a directory owned
+by the current user with no group or other write bits. It refuses if a state file or
+lock already exists. After that, every read checks the file and its parent. The
+controller fails closed with `quarantine_state_corrupt`, which blocks both lanes,
+when the file is missing, corrupt, invalid or a symlink, when the file or parent
+isn't owned by the current user, or when the parent is group- or other-writable. A
+missing file never means "not quarantined".
+
+Recovering from `quarantine_state_corrupt` is an incident, not a routine reviewer
+clearance. An operator does it:
+
+1. Suspend both lanes and any service that can write quarantine state. Verify no
+   runner or quarantine-state writer remains active and every credential released
+   since the last known-good state is revoked.
+2. Preserve the incident evidence and fix ownership and permissions on the state
+   file's directory. Remove the damaged file. If an interrupted write left
+   `<stateFile>.lock`, retire that interlock under operator authority only after
+   confirming no writer can still hold it. Its age alone does not prove it stale.
+3. Under the operator's own authority, re-provision a fresh file with
+   `initializeQuarantineStateFile(stateFile)`.
+4. Record an incident clearance review that names the cause, the checks from steps
+   1 and 2, and who authorized the re-provision.
+
+An ordinary `hd-reviewer` clearance can't stand in for this; it applies only to a
+readable, valid state file.
+
+Any cleanup uncertainty quarantines both lanes. When the quarantine came from a
+credentialed run, clearing it needs two separate things. First, Policy must confirm
+that the affected batch's vendor invalidation was recorded through its bound human
+`/done`. A caller's own claim that keys were revoked doesn't count. Second, an
+independent `hd-reviewer` must approve clearance. A review without the Policy
+confirmation is refused with `affected_key_revocation_unconfirmed`, so a leaked
+`codex` key keeps `claude_code` blocked too until the confirmation lands.
+
+The stop boundary is **synthetic runtime only**: no host activation, live vendor
+trials, real credentials, spend, pushes, PRs, or support or admission claims.
+
 ## Limits
 
 - Local historical source windows are repository declarations. They don't claim

@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, openSync, readSync } from "node:fs";
+import {
+	closeSync,
+	constants,
+	openSync,
+	readSync,
+	realpathSync,
+} from "node:fs";
 import Database from "better-sqlite3";
 import { z } from "zod";
 import {
@@ -28,6 +34,8 @@ import {
 	readReviewAttestation,
 	reviewBindingSchema,
 } from "./principals.mjs";
+import { createDefaultP3bBudgetPolicy } from "./trial-exposure.mjs";
+import { claimTrialExecutorBinding } from "./trial-runner.mjs";
 
 const syntheticStoreMarker = "p2a_isolated_synthetic";
 const appId = 0x48445032;
@@ -40,13 +48,27 @@ const generatedId = () => randomUUID();
 const deny = (reason) => ({ ok: false, reason });
 const ok = Object.freeze({ ok: true });
 const policyDelivery = new WeakMap();
+const policyRevocation = new WeakMap();
+const trialCustody = new Map();
+const executorRequired = () => deny("credentialed_trial_executor_required");
 
 export function redeemPolicyDeliveryOrder(policy, order, kind, publish) {
 	const redeem = policyDelivery.get(policy);
 	if (!redeem) throw new Error("delivery_order_required");
 	return redeem(order, kind, publish);
 }
+
+export function isConfirmedTrialRunInvalidated(policy, runId) {
+	const verify = policyRevocation.get(policy);
+	if (!verify || !opaqueId.safeParse(runId).success) return false;
+	try {
+		return verify(runId);
+	} catch {
+		return false;
+	}
+}
 const activeClaims = "('claimed','intent_committed','dispatched','ambiguous')";
+const p3bBudget = createDefaultP3bBudgetPolicy();
 const blockingStates = new Set([
 	"idle",
 	"escalated",
@@ -133,6 +155,27 @@ CREATE TABLE worker_claims (
  binding_json TEXT, state TEXT NOT NULL DEFAULT 'open'
 ) STRICT;`;
 
+const trialTables = `
+CREATE TABLE IF NOT EXISTS trial_batches (
+ card_id TEXT PRIMARY KEY REFERENCES cards_and_nonces, lane TEXT NOT NULL REFERENCES lanes, key_hash TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL CHECK(state IN ('active','vendor_invalidation_pending','invalidated')),
+ next_step_index INTEGER, run_period TEXT, invalidation_task_id TEXT UNIQUE REFERENCES human_tasks
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending_trial_per_lane ON trial_batches(lane) WHERE state <> 'invalidated';
+CREATE TABLE IF NOT EXISTS trial_step_evidence (
+ claim_id TEXT PRIMARY KEY REFERENCES claims, subject_json TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS trial_settlements (
+ claim_id TEXT PRIMARY KEY REFERENCES claims, proof_digest TEXT NOT NULL, review_recorded_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS trial_successors (
+ card_id TEXT PRIMARY KEY REFERENCES cards_and_nonces, predecessor_id TEXT NOT NULL UNIQUE REFERENCES cards_and_nonces,
+ evidence_card_id TEXT NOT NULL REFERENCES cards_and_nonces
+) STRICT;
+CREATE TABLE IF NOT EXISTS supervisor_daily_turns (
+ day TEXT PRIMARY KEY, turns INTEGER NOT NULL
+) STRICT;`;
+
 const destinationSchema = z.strictObject({
 	repository_id: numericId,
 	issue_id: numericId,
@@ -168,6 +211,22 @@ const claimRequestSchema = z.strictObject({
 const claimReceiptSchema = z.strictObject({
 	receipt_id: opaqueId,
 	started_at: utc,
+});
+const trialClaimSchema = z.strictObject({
+	key_hash: digest,
+	max_exposure_micros: micros,
+});
+const trialSettlementSchema = z.strictObject({
+	card_id: opaqueId,
+	claim_id: opaqueId,
+	spent_micros: micros,
+	evidence_digest: digest,
+});
+const invalidationTaskSchema = z.strictObject({
+	card_id: opaqueId,
+	task_id: opaqueId,
+	nonce,
+	not_after: utc,
 });
 const implementerFamily = z.string().refine(
 	(value) => value === d7ControlPlaneConfig.model_families.implementer,
@@ -277,6 +336,7 @@ function initialize(db, existing, configDigest) {
 	}
 	db.pragma("synchronous = FULL");
 	db.pragma("foreign_keys = ON");
+	db.transaction(() => db.exec(trialTables)).immediate();
 }
 
 export function checkTrustedTime(now, dateHeader) {
@@ -312,6 +372,11 @@ export class PolicyStore {
 	#budgets;
 	#standing;
 	#reviewDir;
+	#reviewerUid;
+	#p3b;
+	#path;
+	#ending;
+	#custody = new Map();
 	#issuedOrders = new WeakSet();
 
 	constructor(options) {
@@ -327,6 +392,12 @@ export class PolicyStore {
 			options.standingPolicies ?? [],
 		);
 		this.#reviewDir = options.reviewChannelDir;
+		this.#p3b = options.p3b === undefined
+			? false
+			: z.boolean().parse(options.p3b);
+		this.#reviewerUid = options.reviewerUid === undefined
+			? undefined
+			: millis.parse(options.reviewerUid);
 		if (this.#reviewDir !== undefined) {
 			inspectLocalPath(this.#reviewDir, "directory");
 		}
@@ -334,6 +405,7 @@ export class PolicyStore {
 			options.path,
 			options.operationalStorePath,
 		);
+		this.#path = realpathSync(options.path);
 		this.#db = new Database(options.path, { fileMustExist: true });
 		try {
 			initialize(
@@ -344,6 +416,10 @@ export class PolicyStore {
 					budgets: this.#budgets,
 					standing: this.#standing,
 					review: this.#reviewDir ?? null,
+					...(this.#p3b ? { p3b: true } : {}),
+					...(this.#reviewerUid === undefined
+						? {}
+						: { reviewerUid: this.#reviewerUid }),
 				}),
 			);
 			policyDelivery.set(
@@ -362,6 +438,15 @@ export class PolicyStore {
 							: validated;
 					}),
 			);
+			policyRevocation.set(this, (runId) =>
+				Boolean(this.#get(
+					`SELECT 1 FROM claims c
+					JOIN trial_batches b ON b.card_id = c.card_id AND b.lane = c.lane
+					JOIN human_tasks h ON h.task_id = b.invalidation_task_id AND h.lane = b.lane
+					WHERE c.claim_id = ? AND c.step_kind = 'R3'
+					AND b.state = 'invalidated' AND h.completed = 1`,
+					runId,
+				)));
 		} catch (error) {
 			this.#db.close();
 			throw error;
@@ -369,8 +454,94 @@ export class PolicyStore {
 	}
 
 	close() {
-		policyDelivery.delete(this);
-		this.#db.close();
+		try {
+			this.#atomic(() => this.#abandonActiveBatches());
+		} finally {
+			// A failed write cannot justify keeping local custody after closing.
+			const listeners = trialCustody.get(this.#path);
+			try {
+				for (const onStoreClosed of this.#custody.values()) {
+					onStoreClosed?.();
+				}
+			} finally {
+				for (const notify of this.#custody.keys()) {
+					listeners?.delete(notify);
+				}
+				if (!listeners?.size) trialCustody.delete(this.#path);
+				this.#custody.clear();
+				policyDelivery.delete(this);
+				policyRevocation.delete(this);
+				this.#db.close();
+			}
+		}
+	}
+
+	bindCredentialedTrialExecutor(executor) {
+		const binding = claimTrialExecutorBinding(executor);
+		if (!binding) throw new Error("credentialed_trial_executor_untrusted");
+		if (
+			!this.#reviewDir || this.#reviewerUid === undefined ||
+			this.#reviewDir !== binding.reviewChannelDir ||
+			this.#reviewerUid !== binding.reviewerUid
+		) throw new Error("credentialed_trial_reviewer_mismatch");
+		const listeners = trialCustody.get(this.#path) ?? new Set();
+		listeners.add(binding.onBatchEnded);
+		trialCustody.set(this.#path, listeners);
+		this.#custody.set(binding.onBatchEnded, binding.onStoreClosed);
+		// The store admits only one active claim at a time.
+		let owned = null;
+		const authorizeIntent = (id, action) => {
+			const intent = this.intent(id);
+			if (
+				intent &&
+				this.#isCredentialedClaim(this.claim(intent.claim_id)) &&
+				owned !== intent.claim_id
+			) {
+				return executorRequired();
+			}
+			return action();
+		};
+		return Object.freeze({
+			registerTrialBatch: (input) => this.#registerTrialBatch(input),
+			endTrialBatch: (cardId) => this.#endTrialBatch(cardId),
+			createKeylessClaim: (input) => {
+				const request = claimRequestSchema.parse(input);
+				const result = this.#atomic(() =>
+					this.#createClaim(request, undefined, true)
+				);
+				if (result.ok) owned = result.claim_id;
+				return result;
+			},
+			createTrialClaim: (input, trial) => {
+				const result = this.#createTrialClaim(input, trial);
+				if (result.ok) owned = result.claim_id;
+				return result;
+			},
+			commitDispatchIntent: (id, input) =>
+				owned === id
+					? this.#commitDispatchIntent(id, input, true)
+					: executorRequired(),
+			freshLaunchCheck: (id) =>
+				authorizeIntent(id, () => this.#freshLaunchCheck(id, true)),
+			recordLaunchReceipt: (id, input) =>
+				authorizeIntent(
+					id,
+					() => this.#recordLaunchReceipt(id, input, true),
+				),
+			completeTrialClaim: (id, input, cleanup) =>
+				owned === id
+					? this.#completeTrialClaim(id, input, cleanup)
+					: executorRequired(),
+			completeKeylessClaim: (id, input) =>
+				owned === id
+					? this.#completeClaim(id, input, true)
+					: executorRequired(),
+			refuseTrialLaunch: (id, reason) =>
+				authorizeIntent(
+					id,
+					() => this.#refuseTrialLaunch(id, reason, true),
+				),
+		});
 	}
 	#get(sql, ...args) {
 		return this.#db.prepare(sql).get(...args);
@@ -382,7 +553,25 @@ export class PolicyStore {
 		return this.#db.prepare(sql).run(...args);
 	}
 	#atomic(operation) {
-		return this.#db.transaction(operation).immediate();
+		const pending = new Set();
+		const outer = this.#ending;
+		this.#ending = pending;
+		let result;
+		try {
+			result = this.#db.transaction(operation).immediate();
+		} finally {
+			this.#ending = outer;
+		}
+		if (outer) {
+			for (const cardId of pending) outer.add(cardId);
+		} else {
+			for (const cardId of pending) {
+				for (const notify of trialCustody.get(this.#path) ?? []) {
+					notify(cardId);
+				}
+			}
+		}
+		return result;
 	}
 	#meta() {
 		return this.#get("SELECT * FROM store_meta");
@@ -401,6 +590,314 @@ export class PolicyStore {
 			"SELECT * FROM cards_and_nonces WHERE card_id = ?",
 			id,
 		);
+	}
+	trialBatch(cardId) {
+		return this.#get(
+			"SELECT card_id,lane,key_hash,state,next_step_index FROM trial_batches WHERE card_id = ?",
+			cardId,
+		);
+	}
+	trialClaims(cardId) {
+		return this.#all(
+			"SELECT * FROM claims WHERE card_id = ? AND step_kind = 'R3' ORDER BY step_index,created_at",
+			cardId,
+		);
+	}
+
+	trialSettlementReviewBinding(input) {
+		const parsed = trialSettlementSchema.safeParse(input);
+		if (!parsed.success) return null;
+		const settlement = parsed.data;
+		const batch = this.trialBatch(settlement.card_id);
+		const claim = this.claim(settlement.claim_id);
+		if (
+			!batch || batch.state === "active" ||
+			claim?.card_id !== batch.card_id ||
+			claim.step_kind !== "R3" ||
+			!["failed", "not_launched", "ambiguous", "dispatched"].includes(
+				claim.state,
+			) ||
+			settlement.spent_micros > claim.reserved_micros ||
+			this.#get(
+				"SELECT 1 FROM trial_settlements WHERE claim_id = ?",
+				claim.claim_id,
+			)
+		) return null;
+		const card = this.card(batch.card_id);
+		const manifest = JSON.parse(card.manifest_json);
+		const proofDigest = hashRecord({
+			kind: "trial_settlement",
+			...settlement,
+			key_hash: batch.key_hash,
+			scope_digest: card.scope_digest,
+		});
+		return reviewBindingSchema.parse({
+			review_claim_id: `trial-settlement-${proofDigest}`,
+			lane: batch.lane,
+			generation: card.generation,
+			tree_sha: manifest.base_commit,
+			base_commit: manifest.base_commit,
+			brief_digest: proofDigest,
+			evidence_digests: [settlement.evidence_digest],
+		});
+	}
+
+	reconcileTrialSettlement(input, filePath) {
+		const parsed = trialSettlementSchema.safeParse(input);
+		if (!parsed.success) return deny("trial_settlement_invalid");
+		const settlement = parsed.data;
+		return this.#atomic(() => {
+			const expectedClaim = this.trialSettlementReviewBinding(settlement);
+			if (!expectedClaim) return deny("trial_settlement_unavailable");
+			if (!this.#reviewDir || this.#reviewerUid === undefined) {
+				return deny("trial_settlement_review_required");
+			}
+			const checked = readReviewAttestation({
+				channelDir: this.#reviewDir,
+				reviewerUid: this.#reviewerUid,
+				filePath,
+				expectedClaim,
+			});
+			if (!checked.ok) return deny(checked.reason);
+			const claim = this.claim(settlement.claim_id);
+			const recorded = Date.parse(checked.attestation.recorded_at);
+			if (
+				checked.attestation.verdict !== "approve" ||
+				recorded < claim.created_at || recorded > this.#now()
+			) return deny("trial_settlement_review_required");
+			this.#run(
+				"INSERT INTO trial_settlements VALUES (?,?,?)",
+				claim.claim_id,
+				expectedClaim.brief_digest,
+				checked.attestation.recorded_at,
+			);
+			// Without an independently attributed billing month, charge settlement in the current month.
+			this.#run(
+				"UPDATE budget_ledger SET reserved_micros = 0,settled_micros = ?,period = ? WHERE claim_id = ?",
+				settlement.spent_micros,
+				iso(this.#now()).slice(0, 7),
+				claim.claim_id,
+			);
+			if (["ambiguous", "dispatched"].includes(claim.state)) {
+				this.#run(
+					"UPDATE claims SET state = 'failed' WHERE claim_id = ?",
+					claim.claim_id,
+				);
+				this.#closeQueue(claim.claim_id);
+				this.#run(
+					"UPDATE lanes SET paused_reason = NULL WHERE lane = ? AND generation = ? AND paused_reason = 'launch_ambiguous'",
+					claim.lane,
+					claim.generation,
+				);
+				this.#releaseR3Freeze(claim.lane, claim.generation, "failed");
+			}
+			this.#append(claim.lane, "trial_settlement_recorded", {
+				claim_id: claim.claim_id,
+				proof_digest: expectedClaim.brief_digest,
+				spent_micros: settlement.spent_micros,
+			}, { authority: true });
+			return ok;
+		});
+	}
+
+	registerTrialBatch() {
+		return executorRequired();
+	}
+
+	#registerTrialBatch(input) {
+		const { card_id, key_hash } = z.strictObject({
+			card_id: opaqueId,
+			key_hash: digest,
+		}).parse(input);
+		return this.#atomic(() => {
+			this.#expireTrialAuthority();
+			const card = this.card(card_id);
+			if (card?.state !== "approved") return deny("card_not_approved");
+			const pending = this.#get(
+				"SELECT state FROM trial_batches WHERE lane = ? AND state <> 'invalidated'",
+				card.lane,
+			);
+			if (pending) {
+				return deny(
+					pending.state === "active"
+						? "trial_batch_active"
+						: "vendor_invalidation_pending",
+				);
+			}
+			if (
+				this.#get(
+					"SELECT 1 FROM trial_batches WHERE key_hash = ?",
+					key_hash,
+				)
+			) {
+				return deny("cross_lane_credential_rejected");
+			}
+			if (this.trialBatch(card_id)) {
+				return deny("batch_ended_no_continuation");
+			}
+			const synchronized = this.#synchronize(true, true);
+			if (!synchronized.ok) return synchronized;
+			const checked = this.#cardValidity(card);
+			if (!checked.ok) return checked;
+			const manifest = JSON.parse(card.manifest_json);
+			const trial = manifest.credentialed_trial;
+			if (!trial) return deny("credentialed_trial_required");
+			const envelope = this.#trialEnvelope(manifest);
+			if (!envelope.ok) return envelope;
+			const prerequisites = this.#trialPrerequisites(card, manifest);
+			if (!prerequisites.ok) return prerequisites;
+			this.#run(
+				"INSERT INTO trial_batches (card_id,lane,key_hash,state,next_step_index) VALUES (?,?,?,'active',?)",
+				card_id,
+				card.lane,
+				key_hash,
+				trial.steps[0].step_index,
+			);
+			this.#append(card.lane, "trial_batch_registered", { card_id }, {
+				authority: true,
+			});
+			return ok;
+		});
+	}
+
+	#trialPrerequisites(card, manifest) {
+		if (
+			this.lane(card.lane).state !== "r2_evidence_reviewed" ||
+			!this.#keylessEvidenceReady(
+				card,
+				manifest,
+				this.#keylessClaims(card.card_id),
+			)
+		) return deny("prerequisite_incomplete");
+		return ok;
+	}
+
+	#keylessClaims(cardId) {
+		return this.#all(
+			`SELECT * FROM claims WHERE step_kind <> 'R3' AND card_id =
+				COALESCE((SELECT evidence_card_id FROM trial_successors WHERE card_id = ?), ?)`,
+			cardId,
+			cardId,
+		);
+	}
+
+	#keylessEvidenceReady(card, manifest, claims) {
+		const lane = this.lane(card.lane);
+		return manifest.steps.every((step) =>
+			step.kind === "R3" ||
+			claims.filter((claim) =>
+					claim.step_index === step.step_index &&
+					claim.step_kind === step.kind &&
+					claim.lane === card.lane &&
+					claim.generation === card.generation &&
+					claim.source_digest === lane.active_source_digest &&
+					claim.dependencies_digest === lane.dependencies_digest &&
+					claim.tested_tree_digest === manifest.tested_tree_digest &&
+					claim.state === "completed" &&
+					claim.evidence_status === "current" &&
+					(step.kind === "B0" || claim.evidence_reviewed)
+				).length === step.count
+		);
+	}
+
+	#endBatch(cardId) {
+		const batch = this.trialBatch(cardId);
+		if (batch?.state !== "active") return;
+		this.#run(
+			"UPDATE trial_batches SET state = 'vendor_invalidation_pending',next_step_index = NULL WHERE card_id = ?",
+			cardId,
+		);
+		this.#ending.add(cardId);
+		this.#append(batch.lane, "trial_batch_ended", { card_id: cardId }, {
+			authority: true,
+		});
+	}
+
+	endTrialBatch() {
+		return executorRequired();
+	}
+
+	#endTrialBatch(cardId) {
+		opaqueId.parse(cardId);
+		return this.#atomic(() => {
+			const batch = this.trialBatch(cardId);
+			if (!batch) return deny("trial_batch_unknown");
+			this.#abandonTrialBatch(cardId);
+			return ok;
+		});
+	}
+
+	openTrialInvalidationTask(input) {
+		const task = invalidationTaskSchema.parse(input);
+		return this.#atomic(() => {
+			const batch = this.#get(
+				"SELECT * FROM trial_batches WHERE card_id = ?",
+				task.card_id,
+			);
+			const deadline = Date.parse(task.not_after);
+			if (
+				batch?.state !== "vendor_invalidation_pending" ||
+				deadline <= this.#now()
+			) {
+				return deny("task_unavailable");
+			}
+			if (batch.invalidation_task_id) {
+				const existing = this.#get(
+					"SELECT * FROM human_tasks WHERE task_id = ?",
+					batch.invalidation_task_id,
+				);
+				if (existing.completed || existing.not_after > this.#now()) {
+					return deny("invalidation_task_already_bound");
+				}
+			}
+			if (
+				this.#get(
+					"SELECT 1 FROM human_tasks WHERE task_id = ?",
+					task.task_id,
+				)
+			) {
+				return deny("task_unavailable");
+			}
+			const opened = this.#insertHumanTask(
+				{ ...task, lane: batch.lane },
+				deadline,
+			);
+			if (!opened.ok) return opened;
+			this.#run(
+				"UPDATE trial_batches SET invalidation_task_id = ? WHERE card_id = ?",
+				task.task_id,
+				task.card_id,
+			);
+			this.#append(batch.lane, "trial_invalidation_task_opened", {
+				card_id: task.card_id,
+				task_id: task.task_id,
+			}, { authority: true });
+			return ok;
+		});
+	}
+
+	confirmVendorInvalidation(cardId) {
+		opaqueId.parse(cardId);
+		return this.#atomic(() => {
+			const batch = this.#get(
+				`SELECT b.lane,h.task_id FROM trial_batches b
+				JOIN human_tasks h ON h.task_id = b.invalidation_task_id AND h.lane = b.lane
+				WHERE b.card_id = ? AND b.state = 'vendor_invalidation_pending' AND h.completed = 1`,
+				cardId,
+			);
+			if (!batch) {
+				return deny("vendor_invalidation_confirmation_required");
+			}
+			this.#run(
+				"UPDATE trial_batches SET state = 'invalidated' WHERE card_id = ?",
+				cardId,
+			);
+			this.#append(batch.lane, "trial_vendor_invalidation_confirmed", {
+				card_id: cardId,
+				task_id: batch.task_id,
+			}, { authority: true });
+			return ok;
+		});
 	}
 	intent(id) {
 		return this.#get(
@@ -484,6 +981,7 @@ export class PolicyStore {
 			"UPDATE lanes SET state = 'escalated', paused_reason = ?",
 			reason,
 		);
+		this.#abandonActiveBatches();
 		return { ...deny(reason), escalate: true };
 	}
 
@@ -606,6 +1104,7 @@ export class PolicyStore {
 	}
 
 	#synchronize(requireTime, requireClear = false, snapshot = undefined) {
+		this.#expireTrialAuthority();
 		if (this.stoppedReason()) return deny(this.stoppedReason());
 		snapshot ??= this.#read.snapshot();
 		if (
@@ -765,9 +1264,14 @@ export class PolicyStore {
 		);
 		const word = cmd.args[cmd.kind === "approve" ? 2 : 1];
 		if (word !== target.nonce) return deny("wrong_nonce");
+		const invalidationTask = task && this.#get(
+			"SELECT 1 FROM trial_batches WHERE invalidation_task_id = ? AND state = 'vendor_invalidation_pending'",
+			id,
+		);
 		if (
 			created < nonceRow.issued_at ||
-			target.generation !== this.lane(target.lane).generation
+			(!invalidationTask &&
+				target.generation !== this.lane(target.lane).generation)
 		) return deny("stale_comment");
 		if (target.not_after <= this.#now()) {
 			if (!task) {
@@ -775,6 +1279,7 @@ export class PolicyStore {
 					"UPDATE cards_and_nonces SET state = 'expired' WHERE card_id = ? AND state IN ('open','approved','held')",
 					id,
 				);
+				this.#abandonTrialBatch(id);
 			}
 			return deny("authority_expired");
 		}
@@ -852,6 +1357,7 @@ export class PolicyStore {
 			"UPDATE queues SET state = 'revoked' WHERE card_id = ? AND state = 'queued'",
 			card.card_id,
 		);
+		this.#abandonTrialBatch(card.card_id);
 		this.#append(card.lane, `card_${cmd.kind}`, {
 			card_id: card.card_id,
 			reason: cmd.args[2] ?? null,
@@ -938,24 +1444,28 @@ export class PolicyStore {
 				this.stoppedReason() || blockingStates.has(lane.state) ||
 				now >= deadline
 			) return deny("task_unavailable");
-			if (
-				!this.#run(
-					"INSERT OR IGNORE INTO nonce_ledger VALUES (?,?,?,NULL)",
-					task.nonce,
-					task.task_id,
-					now,
-				).changes
-			) return deny("nonce_already_issued");
-			this.#run(
-				"INSERT INTO human_tasks (task_id,nonce,lane,generation,not_after) VALUES (?,?,?,?,?)",
-				task.task_id,
-				task.nonce,
-				task.lane,
-				lane.generation,
-				deadline,
-			);
-			return ok;
+			return this.#insertHumanTask(task, deadline);
 		});
+	}
+
+	#insertHumanTask(task, deadline) {
+		if (
+			!this.#run(
+				"INSERT OR IGNORE INTO nonce_ledger VALUES (?,?,?,NULL)",
+				task.nonce,
+				task.task_id,
+				this.#now(),
+			).changes
+		) return deny("nonce_already_issued");
+		this.#run(
+			"INSERT INTO human_tasks (task_id,nonce,lane,generation,not_after) VALUES (?,?,?,?,?)",
+			task.task_id,
+			task.nonce,
+			task.lane,
+			this.lane(task.lane).generation,
+			deadline,
+		);
+		return ok;
 	}
 
 	#standingValidity(manifest, scope) {
@@ -983,6 +1493,12 @@ export class PolicyStore {
 		const manifest = permitManifestSchema.parse(
 			JSON.parse(card.manifest_json),
 		);
+		if (
+			manifest.credentialed_trial &&
+			(!this.#reviewDir || this.#reviewerUid === undefined)
+		) {
+			return deny("credentialed_trial_reviewer_required");
+		}
 		if (card.not_after <= this.#now()) return deny("authority_expired");
 		if (
 			card.generation !== lane.generation ||
@@ -1001,6 +1517,66 @@ export class PolicyStore {
 			return deny("dependency_drift");
 		}
 		return this.#standingValidity(manifest, card.scope_digest);
+	}
+
+	#successorEvidenceCard(card, manifest, predecessorId) {
+		const prior = this.card(predecessorId);
+		if (
+			!prior || prior.lane !== card.lane ||
+			prior.generation !== card.generation ||
+			!["approved", "expired"].includes(prior.state) ||
+			this.trialBatch(predecessorId)?.state !== "invalidated" ||
+			this.#get(
+				"SELECT 1 FROM trial_successors WHERE predecessor_id = ?",
+				predecessorId,
+			)
+		) return deny("trial_successor_predecessor_unavailable");
+		const previous = JSON.parse(prior.manifest_json);
+		const { credentialed_trial: priorTrial } = previous;
+		if (!priorTrial) return deny("trial_successor_predecessor_unavailable");
+		const pins = (permit) => {
+			const immutable = {
+				...permit,
+				credentialed_trial: { ...permit.credentialed_trial },
+			};
+			for (const key of ["card_id", "nonce", "attempt", "not_after"]) {
+				delete immutable[key];
+			}
+			delete immutable.credentialed_trial.reuses_keyless_evidence_from;
+			return canonicalJson(immutable);
+		};
+		if (
+			manifest.attempt !== previous.attempt + 1 ||
+			manifest.not_after === previous.not_after ||
+			pins(manifest) !== pins(previous)
+		) return deny("trial_successor_scope_mismatch");
+		const stale = this.#get(
+			`SELECT 1 FROM claims c JOIN dispatch_intents i USING(claim_id)
+			JOIN events e ON e.lane = c.lane AND e.generation = c.generation
+			WHERE c.card_id = ? AND c.step_kind = 'R3' AND c.state = 'not_launched'
+			AND i.state = 'not_launched' AND i.launch_started_at IS NULL AND i.receipt_id IS NULL
+			AND e.event_kind = 'dispatch_not_launched'
+			AND json_extract(e.payload_json,'$.claim_id') = c.claim_id
+			AND json_extract(e.payload_json,'$.reason') = 'mtd_stale_recheck_required'`,
+			predecessorId,
+		);
+		if (!stale) return deny("trial_successor_stale_final_required");
+		if (
+			this.lane(card.lane).state !== "r2_evidence_reviewed" ||
+			!this.#keylessEvidenceReady(
+				card,
+				manifest,
+				this.#keylessClaims(predecessorId),
+			)
+		) return deny("prerequisite_incomplete");
+		const source = this.#get(
+			"SELECT evidence_card_id FROM trial_successors WHERE card_id = ?",
+			predecessorId,
+		);
+		return {
+			ok: true,
+			evidenceCardId: source?.evidence_card_id ?? predecessorId,
+		};
 	}
 
 	openCard(input) {
@@ -1034,6 +1610,11 @@ export class PolicyStore {
 			const checked = this.#cardValidity(card);
 			if (!checked.ok) return checked;
 			if (this.card(id)) return deny("card_already_issued");
+			const predecessorId = manifest.credentialed_trial
+				?.reuses_keyless_evidence_from;
+			const recovery = predecessorId &&
+				this.#successorEvidenceCard(card, manifest, predecessorId);
+			if (recovery && !recovery.ok) return recovery;
 			if (
 				!this.#run(
 					"INSERT OR IGNORE INTO nonce_ledger VALUES (?,?,?,NULL)",
@@ -1054,6 +1635,14 @@ export class PolicyStore {
 				card.not_after,
 				this.#now(),
 			);
+			if (recovery) {
+				this.#run(
+					"INSERT INTO trial_successors VALUES (?,?,?)",
+					id,
+					predecessorId,
+					recovery.evidenceCardId,
+				);
+			}
 			if (state === "local_gates_passed") {
 				this.#setState(lane, "awaiting_version_card");
 			}
@@ -1080,33 +1669,116 @@ export class PolicyStore {
 		return { period, ...totals };
 	}
 
+	#trialEnvelope(manifest) {
+		const trial = manifest.credentialed_trial;
+		const envelope = trial.non_dollar_envelope;
+		if (manifest.product === "codex") {
+			return manifest.auth_mode === "manual_api_key" && envelope === null
+				? ok
+				: deny("trial_auth_mode_invalid");
+		}
+		const steps = manifest.steps.filter((step) => step.kind === "R3");
+		const cap = p3bBudget.claudeNonDollarEnvelope;
+		if (
+			manifest.auth_mode !== p3bBudget.claudeAuth || !envelope ||
+			manifest.billing_principal_id !==
+				envelope.subscription_account_id ||
+			envelope.subscription_account_id !== cap.subscription_account_id ||
+			trial.card_approved_limit_micros !== 0 ||
+			envelope.max_scenarios_per_batch > cap.max_scenarios_per_batch ||
+			envelope.max_wall_ms_per_batch > cap.max_wall_ms_per_batch ||
+			envelope.max_tokens_per_batch > cap.max_tokens_per_batch ||
+			envelope.max_batches_per_month > cap.max_batches_per_month ||
+			steps.length > envelope.max_scenarios_per_batch ||
+			steps.reduce((sum, step) => sum + step.limits.max_wall_ms, 0) >
+				envelope.max_wall_ms_per_batch ||
+			steps.reduce((sum, step) => sum + step.limits.max_tokens, 0) >
+				envelope.max_tokens_per_batch ||
+			steps.some((step) => step.limits.max_usd_micros !== 0)
+		) return deny("trial_non_dollar_envelope_required");
+		return ok;
+	}
+
+	#reserveTrialRun(card, manifest, period) {
+		const batch = this.#get(
+			"SELECT run_period FROM trial_batches WHERE card_id = ?",
+			card.card_id,
+		);
+		const counts = this.#get(
+			`SELECT COUNT(*) AS total, COALESCE(SUM(lane = @lane),0) AS lane
+			FROM trial_batches b WHERE b.card_id <> @cardId AND b.run_period IS NOT NULL
+			AND (b.run_period = @period OR b.state = 'active' OR EXISTS (
+				SELECT 1 FROM claims c WHERE c.card_id = b.card_id
+				AND c.step_kind = 'R3' AND c.state NOT IN ('completed','expired')
+				AND NOT EXISTS (SELECT 1 FROM trial_settlements s WHERE s.claim_id = c.claim_id)
+			))`,
+			{ period, lane: card.lane, cardId: card.card_id },
+		);
+		const laneLimit = p3bBudget.lanes[card.lane].maxMonthlyBatches;
+		const envelopeLimit = manifest.credentialed_trial.non_dollar_envelope
+			?.max_batches_per_month ?? laneLimit;
+		if (
+			counts.total >= p3bBudget.maxMonthlyBatches ||
+			counts.lane >= Math.min(laneLimit, envelopeLimit)
+		) {
+			return deny("trial_monthly_run_limit");
+		}
+		if (!batch.run_period) {
+			this.#run(
+				"UPDATE trial_batches SET run_period = ? WHERE card_id = ?",
+				period,
+				card.card_id,
+			);
+		}
+		return ok;
+	}
+
+	#budgetCaps(card, isTrial) {
+		return isTrial
+			? {
+				total: Math.min(
+					this.#budgets.total,
+					p3bBudget.maxMonthlyUsdMicros,
+				),
+				lane: Math.min(
+					this.#budgets[card.lane],
+					p3bBudget.lanes[card.lane].maxMonthlyUsdMicros,
+				),
+			}
+			: { total: this.#budgets.total, lane: this.#budgets[card.lane] };
+	}
+
 	#checkHeadroom(card, step, value, alreadyReserved = 0) {
 		const manifest = permitManifestSchema.parse(
 			JSON.parse(card.manifest_json),
 		);
 		const { billing_principal_id: principal, currency } = manifest;
+		const isTrial = Boolean(manifest.credentialed_trial);
+		const caps = this.#budgetCaps(card, isTrial);
 		const totals = this.#budget(card.lane, principal, currency);
 		const incremental = value - alreadyReserved;
 		if (
 			totals.reserved + totals.settled + incremental >
-				this.#budgets.total ||
+				caps.total ||
 			totals.lane_reserved + totals.lane_settled + incremental >
-				this.#budgets[card.lane]
+				caps.lane
 		) return deny("budget_headroom");
 		if (step.kind !== "R3") return ok;
+		if (isTrial && card.lane === "claude_code") return ok;
 		const mtd = this.#latestMtd(card.card_id);
 		if (
 			!mtd || mtd.billing_principal_id !== principal ||
-			mtd.currency !== currency
+			mtd.currency !== currency || (isTrial && currency !== "USD")
 		) return deny("mtd_required");
 		const now = this.#now();
 		if (
 			mtd.observed_at > now || now - mtd.observed_at > 30 * minute ||
+			(isTrial && mtd.observed_at > mtd.comment_created_at) ||
 			iso(mtd.observed_at).slice(0, 7) !== totals.period
-		) return deny("mtd_stale");
+		) return deny(isTrial ? "mtd_stale_recheck_required" : "mtd_stale");
 		const accounted = totals.settled +
 			Math.max(0, mtd.amount_micros - totals.principal_settled);
-		if (accounted + totals.reserved + incremental > this.#budgets.total) {
+		if (accounted + totals.reserved + incremental > caps.total) {
 			return deny("mtd_headroom");
 		}
 		return ok;
@@ -1134,7 +1806,11 @@ export class PolicyStore {
 			const prerequisite = manifest.steps.find((entry) =>
 				entry.step_index === step.prerequisite_step_index
 			);
-			const complete = all.filter((claim) =>
+			const prerequisiteClaims =
+				step.kind === "R3" && manifest.credentialed_trial
+					? this.#keylessClaims(card.card_id)
+					: all;
+			const complete = prerequisiteClaims.filter((claim) =>
 				claim.step_index === prerequisite.step_index &&
 				claim.state === "completed" &&
 				claim.evidence_status === "current" &&
@@ -1159,7 +1835,7 @@ export class PolicyStore {
 			: deny("step_stage_unavailable");
 	}
 
-	#claimInput(request) {
+	#claimInput(request, trialAuthorized = false) {
 		const card = this.card(request.card_id);
 		if (card?.state !== "approved") return deny("card_not_approved");
 		if (request.scope_digest !== card.scope_digest) {
@@ -1167,12 +1843,27 @@ export class PolicyStore {
 		}
 		const checked = this.#cardValidity(card);
 		if (!checked.ok) return checked;
-		const step = JSON.parse(card.manifest_json).steps.find((entry) =>
+		const manifest = JSON.parse(card.manifest_json);
+		const step = manifest.steps.find((entry) =>
 			entry.step_index === request.step_index
 		);
 		if (!step) return deny("unknown_permit_step");
+		if (manifest.credentialed_trial && !trialAuthorized) {
+			return executorRequired();
+		}
+		if (!manifest.credentialed_trial && trialAuthorized) {
+			return deny("credentialed_trial_required");
+		}
+		if (
+			step.kind !== "R3" &&
+			manifest.credentialed_trial?.reuses_keyless_evidence_from
+		) {
+			return deny("trial_successor_keyless_replay_denied");
+		}
 		const eligibility = this.#stepEligibility(card, step);
-		return eligibility.ok ? { ok: true, card, step } : eligibility;
+		return eligibility.ok
+			? { ok: true, card, step, manifest }
+			: eligibility;
 	}
 
 	queueClaim(input) {
@@ -1206,23 +1897,70 @@ export class PolicyStore {
 		return this.#atomic(() => this.#createClaim(request));
 	}
 
-	#createClaim(request) {
+	createTrialClaim() {
+		return executorRequired();
+	}
+
+	#createTrialClaim(input, trialInput) {
+		const request = claimRequestSchema.parse(input);
+		const trial = trialClaimSchema.parse(trialInput);
+		return this.#atomic(() => this.#createClaim(request, trial, true));
+	}
+
+	#createClaim(request, trial, trialAuthorized = false) {
+		if (trial && this.trialBatch(request.card_id)?.state !== "active") {
+			return deny("batch_ended_no_continuation");
+		}
 		const synchronized = this.#synchronize(true, true);
 		if (!synchronized.ok) return synchronized;
-		const checked = this.#claimInput(request);
+		const checked = this.#claimInput(request, trialAuthorized);
 		if (!checked.ok) return checked;
+		const { card, step, manifest } = checked;
+		const trialStep = step.kind === "R3" && manifest.credentialed_trial;
+		if (trialStep && !trial) {
+			return deny("credentialed_trial_claim_required");
+		}
+		if (trial && !trialStep) return deny("credentialed_trial_required");
 		if (this.#get(`SELECT 1 FROM claims WHERE state IN ${activeClaims}`)) {
 			return deny("live_run_busy");
 		}
-		const { card, step } = checked;
 		const now = this.#now();
 		if (
 			request.claimDeadlineMs <= now ||
 			request.claimDeadlineMs > card.not_after
 		) return deny("claim_deadline_invalid");
-		const reserved = step.limits.max_usd_micros;
+		const reserved = trial?.max_exposure_micros ??
+			step.limits.max_usd_micros;
+		if (trial) {
+			const batch = this.trialBatch(card.card_id);
+			if (batch.key_hash !== trial.key_hash) {
+				return deny("cross_lane_credential_rejected");
+			}
+			if (batch.next_step_index !== step.step_index) {
+				return deny("trial_step_out_of_order");
+			}
+			const prerequisites = this.#trialPrerequisites(card, manifest);
+			if (!prerequisites.ok) return prerequisites;
+			const prior = this.trialClaims(card.card_id).reduce(
+				(sum, claim) => sum + claim.reserved_micros,
+				0,
+			);
+			if (
+				reserved > step.limits.max_usd_micros ||
+				prior + reserved > trialStep.card_approved_limit_micros
+			) return deny("trial_exposure_exceeds_limit");
+		}
 		const headroom = this.#checkHeadroom(card, step, reserved);
 		if (!headroom.ok) return headroom;
+		const period = iso(now).slice(0, 7);
+		if (trial) {
+			const runs = this.#reserveTrialRun(card, manifest, period);
+			if (!runs.ok) return runs;
+		}
+		const caps = this.#budgetCaps(
+			card,
+			Boolean(manifest.credentialed_trial),
+		);
 		const lane = this.lane(card.lane);
 		const id = generatedId();
 		this.#run(
@@ -1244,10 +1982,10 @@ export class PolicyStore {
 		this.#run(
 			"INSERT INTO budget_ledger VALUES (?,?,?,?,?,?,0)",
 			id,
-			iso(now).slice(0, 7),
+			period,
 			card.lane,
-			this.#budgets.total,
-			this.#budgets[card.lane],
+			caps.total,
+			caps.lane,
 			reserved,
 		);
 		this.#run(
@@ -1292,13 +2030,23 @@ export class PolicyStore {
 		return this.#cardValidity(card, claim);
 	}
 
-	commitDispatchIntent(claimId, { launchDeadlineMs }) {
+	commitDispatchIntent(claimId, input) {
+		return this.#commitDispatchIntent(claimId, input, false);
+	}
+
+	#commitDispatchIntent(claimId, { launchDeadlineMs }, trialAuthorized) {
 		numericId.parse(launchDeadlineMs);
 		return this.#atomic(() => {
 			const claim = this.claim(claimId);
+			if (this.#isCredentialedClaim(claim) && !trialAuthorized) {
+				return executorRequired();
+			}
 			if (claim?.state !== "claimed") return deny("claim_not_redeemable");
 			const synced = this.#synchronize(true, true);
 			if (!synced.ok) return synced;
+			if (this.claim(claimId).state !== "claimed") {
+				return deny("claim_not_redeemable");
+			}
 			const checked = this.#recheckClaim(claim);
 			if (!checked.ok) return checked;
 			if (
@@ -1341,13 +2089,64 @@ export class PolicyStore {
 			reason,
 		}, { authority: true });
 		if (claim.step_kind === "R3") {
-			this.#releaseR3Freeze(claim.lane, claim.generation, "blocked");
+			const trial = this.#isTrialClaim(claim);
+			if (trial) this.#endBatch(claim.card_id);
+			this.#releaseR3Freeze(
+				claim.lane,
+				claim.generation,
+				trial && reason === "mtd_stale_recheck_required"
+					? "r2_evidence_reviewed"
+					: "blocked",
+			);
 		}
 		return deny(reason);
 	}
 
-	freshLaunchCheck(intentId) {
+	refuseTrialLaunch(intentId, reason) {
+		return this.#refuseTrialLaunch(intentId, reason, false);
+	}
+
+	#refuseTrialLaunch(intentId, reason, trialAuthorized) {
+		z.enum([
+			"host_quarantined",
+			"batch_ended_no_continuation",
+			"r3_launcher_setup_failed",
+		]).parse(reason);
 		return this.#atomic(() => {
+			const intent = this.intent(intentId);
+			if (
+				intent &&
+				this.#isCredentialedClaim(this.claim(intent.claim_id)) &&
+				!trialAuthorized
+			) return executorRequired();
+			if (
+				!intent ||
+				!["pending_anchor", "ready"].includes(intent.state) ||
+				intent.launch_started_at !== null
+			) return deny("intent_not_redeemable");
+			const claim = this.claim(intent.claim_id);
+			if (
+				!JSON.parse(this.card(claim.card_id).manifest_json)
+					.credentialed_trial
+			) {
+				return deny("credentialed_trial_required");
+			}
+			return this.#endUnlaunched(intent, claim, reason);
+		});
+	}
+
+	freshLaunchCheck(intentId) {
+		return this.#freshLaunchCheck(intentId, false);
+	}
+
+	#freshLaunchCheck(intentId, trialAuthorized) {
+		return this.#atomic(() => {
+			const prior = this.intent(intentId);
+			if (
+				prior &&
+				this.#isCredentialedClaim(this.claim(prior.claim_id)) &&
+				!trialAuthorized
+			) return executorRequired();
 			const synced = this.#synchronize(true);
 			const intent = this.intent(intentId);
 			if (
@@ -1401,6 +2200,15 @@ export class PolicyStore {
 		const checked = this.#recheckClaim(claim);
 		if (!checked.ok) return checked;
 		const card = this.card(claim.card_id);
+		if (this.#isTrialClaim(claim)) {
+			const batch = this.trialBatch(claim.card_id);
+			if (
+				batch?.state !== "active" ||
+				batch.next_step_index !== claim.step_index
+			) {
+				return deny("batch_ended_no_continuation");
+			}
+		}
 		return this.#checkHeadroom(
 			card,
 			{ kind: claim.step_kind },
@@ -1410,9 +2218,18 @@ export class PolicyStore {
 	}
 
 	recordLaunchReceipt(intentId, receiptInput) {
+		return this.#recordLaunchReceipt(intentId, receiptInput, false);
+	}
+
+	#recordLaunchReceipt(intentId, receiptInput, trialAuthorized) {
 		const receipt = claimReceiptSchema.parse(receiptInput);
 		return this.#atomic(() => {
 			const intent = this.intent(intentId);
+			if (
+				intent &&
+				this.#isCredentialedClaim(this.claim(intent.claim_id)) &&
+				!trialAuthorized
+			) return executorRequired();
 			if (
 				intent?.state !== "ready" || intent.launch_started_at === null
 			) return deny("launch_receipt_unexpected");
@@ -1446,10 +2263,49 @@ export class PolicyStore {
 
 	expireStaleClaims() {
 		return this.#atomic(() => {
+			const expiredTrials = this.#expireTrialAuthority();
 			const synced = this.#synchronize(true);
 			if (!synced.ok) return synced;
-			return { ok: true, expired_count: this.#expireDueClaims() };
+			const expired_count = expiredTrials + this.#expireDueClaims();
+			return { ok: true, expired_count };
 		});
+	}
+
+	#expireTrialAuthority() {
+		const now = this.#now();
+		const expired = this.#all(
+			`SELECT b.card_id FROM trial_batches b JOIN cards_and_nonces c USING(card_id)
+			WHERE b.state = 'active' AND (c.not_after <= ? OR EXISTS (
+				SELECT 1 FROM claims cl LEFT JOIN dispatch_intents i USING(claim_id)
+				WHERE cl.card_id = b.card_id AND cl.step_kind = 'R3' AND (
+					(cl.state = 'claimed' AND cl.claim_deadline <= ?) OR
+					(cl.state = 'intent_committed' AND i.launch_deadline <= ?)
+				)
+			))`,
+			now,
+			now,
+			now,
+		);
+		let expiredClaims = 0;
+		for (const { card_id } of expired) {
+			expiredClaims += this.trialClaims(card_id).filter((claim) =>
+				claim.state === "claimed" && claim.claim_deadline <= now
+			).length;
+			this.#abandonTrialBatch(card_id);
+		}
+		return expiredClaims;
+	}
+
+	#abandonActiveBatches(lane = null) {
+		for (
+			const { card_id } of this.#all(
+				"SELECT card_id FROM trial_batches WHERE state = 'active' AND (? IS NULL OR lane = ?)",
+				lane,
+				lane,
+			)
+		) {
+			this.#abandonTrialBatch(card_id);
+		}
 	}
 
 	#expireDueClaims() {
@@ -1464,6 +2320,7 @@ export class PolicyStore {
 	recoverAfterRestart() {
 		return this.#atomic(() => {
 			const synced = this.#synchronize(false);
+			this.#abandonActiveBatches();
 			if (!synced.ok) return synced;
 			this.#expireDueClaims();
 			for (
@@ -1475,6 +2332,56 @@ export class PolicyStore {
 			}
 			return ok;
 		});
+	}
+
+	#isTrialClaim(claim) {
+		return claim?.step_kind === "R3" && this.#isCredentialedClaim(claim);
+	}
+
+	#isCredentialedClaim(claim) {
+		return Boolean(
+			claim &&
+				JSON.parse(this.card(claim.card_id).manifest_json)
+					.credentialed_trial,
+		);
+	}
+
+	#abandonTrialBatch(cardId) {
+		if (this.trialBatch(cardId)?.state !== "active") return;
+		this.#endBatch(cardId);
+		this.#closeAbandonedTrialClaims(cardId);
+	}
+
+	#closeAbandonedTrialClaims(cardId) {
+		const claims = this.trialClaims(cardId);
+		for (const claim of claims) {
+			if (claim.state === "claimed") {
+				this.#expireClaim(claim);
+			}
+			if (claim.state === "intent_committed") {
+				const intent = this.#get(
+					"SELECT * FROM dispatch_intents WHERE claim_id = ?",
+					claim.claim_id,
+				);
+				if (intent.launch_started_at === null) {
+					this.#endUnlaunched(
+						intent,
+						claim,
+						"batch_ended_no_continuation",
+					);
+				} else {
+					this.#markAmbiguous(claim);
+				}
+			}
+		}
+		const last = claims.at(-1);
+		if (last?.state === "completed") {
+			this.#releaseR3Freeze(
+				last.lane,
+				last.generation,
+				"r2_evidence_reviewed",
+			);
+		}
 	}
 
 	#expireClaim(claim) {
@@ -1494,11 +2401,13 @@ export class PolicyStore {
 			{ authority: true },
 		);
 		if (claim.step_kind === "R3") {
+			if (this.#isTrialClaim(claim)) this.#endBatch(claim.card_id);
 			this.#releaseR3Freeze(claim.lane, claim.generation, "expired");
 		}
 	}
 
 	#markAmbiguous(claim) {
+		if (this.#isTrialClaim(claim)) this.#endBatch(claim.card_id);
 		this.#run(
 			"UPDATE dispatch_intents SET state = 'ambiguous' WHERE claim_id = ?",
 			claim.claim_id,
@@ -1521,7 +2430,13 @@ export class PolicyStore {
 			if (this.stoppedReason()) return deny(this.stoppedReason());
 			const intent = this.intent(intentId);
 			if (
+				intent && this.#isCredentialedClaim(this.claim(intent.claim_id))
+			) {
+				return executorRequired();
+			}
+			if (
 				intent?.state !== "ambiguous" ||
+				this.claim(intent.claim_id).state !== "ambiguous" ||
 				intent.launch_started_at === null
 			) return deny("launch_not_ambiguous");
 			const receipt = claimReceiptSchema.safeParse(
@@ -1555,6 +2470,14 @@ export class PolicyStore {
 	}
 
 	#revokeGeneration(lane, generation) {
+		for (
+			const { card_id } of this.#all(
+				`SELECT b.card_id FROM trial_batches b JOIN cards_and_nonces c USING(card_id)
+			WHERE b.lane = ? AND c.generation = ? AND b.state = 'active'`,
+				lane,
+				generation,
+			)
+		) this.#endBatch(card_id);
 		this.#run(
 			`UPDATE queues SET state = 'revoked' WHERE lane = ? AND generation = ?
 			 AND (state = 'queued' OR (kind = 'merge' AND state = 'active'))`,
@@ -1819,10 +2742,13 @@ export class PolicyStore {
 	}
 
 	#hasCurrentCardEvidence(card, manifest, main) {
-		const claims = this.#all(
+		const own = this.#all(
 			"SELECT * FROM claims WHERE card_id = ?",
 			card.card_id,
 		);
+		const claims = manifest.credentialed_trial?.reuses_keyless_evidence_from
+			? [...this.#keylessClaims(card.card_id), ...own]
+			: own;
 		return manifest.steps.some((step) => step.kind === "R3") &&
 			claims.every((claim) =>
 				claim.state === "completed" &&
@@ -1837,9 +2763,20 @@ export class PolicyStore {
 	}
 
 	completeClaim(claimId, input) {
+		return this.#completeClaim(claimId, input, false);
+	}
+
+	#completeClaim(claimId, input, keylessAuthorized) {
 		const evidence = effectEvidenceSchema.parse(input);
 		return this.#atomic(() => {
 			const claim = this.claim(claimId);
+			if (this.#isCredentialedClaim(claim)) {
+				if (!keylessAuthorized || this.#isTrialClaim(claim)) {
+					return executorRequired();
+				}
+			} else if (keylessAuthorized) {
+				return deny("credentialed_trial_required");
+			}
 			if (claim?.state !== "dispatched") {
 				return deny("claim_not_dispatched");
 			}
@@ -1877,6 +2814,123 @@ export class PolicyStore {
 			this.#advanceRunEvidence(claim, evidence, manifest, passed);
 			return { ok: true, historical };
 		});
+	}
+
+	completeTrialClaim() {
+		return executorRequired();
+	}
+
+	#completeTrialClaim(claimId, input, cleanupVerified) {
+		const parsed = effectEvidenceSchema.safeParse(input);
+		return this.#atomic(() => {
+			const claim = this.claim(claimId);
+			if (!claim || !this.#isTrialClaim(claim)) {
+				return deny("credentialed_trial_required");
+			}
+			if (claim.state !== "dispatched") {
+				return deny("claim_not_dispatched");
+			}
+			const card = this.card(claim.card_id);
+			const manifest = JSON.parse(card.manifest_json);
+			const evidence = parsed.success ? parsed.data : null;
+			const withinReservation =
+				evidence?.spent_micros <= claim.reserved_micros;
+			const historical = claim.evidence_status === "historical" ||
+				evidence?.tested_tree_digest !== manifest.tested_tree_digest ||
+				!this.#cardValidity(card, claim).ok ||
+				card.state !== "approved";
+			const clean = cleanupVerified === true && withinReservation &&
+				evidence?.result === "passed" &&
+				evidence.tested_tree_digest === manifest.tested_tree_digest;
+			const batch = this.trialBatch(claim.card_id);
+			const advance = clean && !historical && !this.stoppedReason() &&
+				batch?.state === "active" &&
+				batch.next_step_index === claim.step_index;
+			this.#run(
+				"UPDATE claims SET state = ?, tested_tree_digest = ?, evidence_status = ? WHERE claim_id = ?",
+				clean ? "completed" : "failed",
+				evidence?.tested_tree_digest ?? null,
+				historical ? "historical" : "current",
+				claimId,
+			);
+			if (clean) {
+				this.#run(
+					"UPDATE budget_ledger SET reserved_micros = 0,settled_micros = ? WHERE claim_id = ?",
+					evidence.spent_micros,
+					claimId,
+				);
+			}
+			this.#closeQueue(claimId);
+			this.#append(claim.lane, "claim_completed", {
+				claim_id: claimId,
+				passed: clean,
+				historical,
+				tested_tree_digest: evidence?.tested_tree_digest ?? null,
+			}, { authority: true });
+			if (advance) {
+				this.#advanceTrialEvidence(claim, evidence, manifest);
+			} else {
+				this.#endBatch(claim.card_id);
+				this.#releaseR3Freeze(claim.lane, claim.generation, "failed");
+			}
+			if (!evidence) return deny("trial_evidence_invalid");
+			if (!withinReservation) return deny("spend_exceeds_reservation");
+			return { ok: true, historical };
+		});
+	}
+
+	#advanceTrialEvidence(claim, evidence, manifest) {
+		const subject = {
+			tree_sha: evidence.tree_sha,
+			base_commit: manifest.base_commit,
+			evidence_digests: evidence.evidence_digests,
+			brief_digest: evidence.brief_digest,
+			implementer_model_family: evidence.implementer_model_family,
+		};
+		const pending = manifest.credentialed_trial.steps.find((step) =>
+			step.step_index > claim.step_index
+		);
+		const prior = this.#all(
+			`SELECT subject_json FROM trial_step_evidence JOIN claims USING(claim_id)
+			WHERE card_id = ? ORDER BY step_index`,
+			claim.card_id,
+		).map((row) => JSON.parse(row.subject_json));
+		if (
+			prior.some((entry) =>
+				entry.tree_sha !== subject.tree_sha ||
+				entry.brief_digest !== subject.brief_digest
+			)
+		) {
+			this.#endBatch(claim.card_id);
+			this.#releaseR3Freeze(claim.lane, claim.generation, "failed");
+			return;
+		}
+		this.#run(
+			"INSERT INTO trial_step_evidence VALUES (?,?)",
+			claim.claim_id,
+			canonicalJson(subject),
+		);
+		if (pending) {
+			this.#run(
+				"UPDATE trial_batches SET next_step_index = ? WHERE card_id = ?",
+				pending.step_index,
+				claim.card_id,
+			);
+			this.#setState(claim.lane, "r2_evidence_reviewed");
+			return;
+		}
+		this.#endBatch(claim.card_id);
+		const evidenceDigests = [
+			...new Set(
+				[...prior, subject].flatMap((entry) => entry.evidence_digests),
+			),
+		].sort();
+		this.#setReviewSubject(
+			claim.lane,
+			{ ...subject, evidence_digests: evidenceDigests },
+			"r3_passed",
+			claim.claim_id,
+		);
 	}
 
 	#advanceRunEvidence(claim, evidence, manifest, passed) {
@@ -2029,6 +3083,7 @@ export class PolicyStore {
 			lane,
 		);
 		this.#append(lane, "review_rejected", { reason });
+		this.#abandonActiveBatches(lane);
 		return { ...deny(reason), escalate: true };
 	}
 
@@ -2047,6 +3102,13 @@ export class PolicyStore {
 			) return this.#escalateReview(lane, "forged_review_channel");
 			const { subject, runClaim, stage } = JSON.parse(claim.binding_json);
 			const { implementer_model_family, ...binding } = subject;
+			const run = runClaim ? this.claim(runClaim) : undefined;
+			const credentialed = run &&
+				JSON.parse(this.card(run.card_id).manifest_json)
+					.credentialed_trial;
+			if (credentialed && this.#reviewerUid === undefined) {
+				return deny("credentialed_trial_reviewer_required");
+			}
 			const expectedClaim = reviewBindingSchema.parse({
 				...binding,
 				review_claim_id: reviewClaimId,
@@ -2057,6 +3119,9 @@ export class PolicyStore {
 				channelDir: this.#reviewDir,
 				filePath,
 				expectedClaim,
+				...(credentialed && this.#reviewerUid !== undefined
+					? { reviewerUid: this.#reviewerUid }
+					: {}),
 			});
 			if (!checked.ok) return this.#escalateReview(lane, checked.reason);
 			if (
@@ -2100,10 +3165,19 @@ export class PolicyStore {
 			return ok;
 		}
 		if (runClaim) {
-			this.#run(
-				"UPDATE claims SET evidence_reviewed = 1 WHERE claim_id = ?",
-				runClaim,
-			);
+			const run = this.claim(runClaim);
+			if (this.#isTrialClaim(run)) {
+				this.#run(
+					`UPDATE claims SET evidence_reviewed = 1
+					WHERE card_id = ? AND claim_id IN (SELECT claim_id FROM trial_step_evidence)`,
+					run.card_id,
+				);
+			} else {
+				this.#run(
+					"UPDATE claims SET evidence_reviewed = 1 WHERE claim_id = ?",
+					runClaim,
+				);
+			}
 		}
 		const next = {
 			fix_in_progress: "fix_reviewed",
@@ -2143,7 +3217,7 @@ export class PolicyStore {
 	}
 
 	supervisorWake(lane, budget) {
-		const caps = guardsSchema.parse(budget);
+		const requested = guardsSchema.parse(budget);
 		return this.#atomic(() => {
 			const current = this.lane(lane);
 			if (current.paused_reason === "supervisor_budget") {
@@ -2155,10 +3229,35 @@ export class PolicyStore {
 			) return deny("lane_stopped");
 			const now = this.#now();
 			const day = iso(now).slice(0, 10);
+			const p3b = this.#p3b || this.#get(
+				"SELECT 1 FROM cards_and_nonces WHERE json_type(manifest_json,'$.credentialed_trial') = 'object' LIMIT 1",
+			);
+			const caps = p3b
+				? {
+					maxWakesPerLanePerHour: Math.min(
+						requested.maxWakesPerLanePerHour,
+						p3bBudget.maxWakesPerLanePerHour,
+					),
+					maxTokensPerDay: Math.min(
+						requested.maxTokensPerDay,
+						p3bBudget.maxTokensPerDay,
+					),
+				}
+				: requested;
+			const turns = this.#get(
+				"SELECT turns FROM supervisor_daily_turns WHERE day = ?",
+				day,
+			)?.turns ?? 0;
+			if (p3b && turns >= p3bBudget.maxTurnsPerDay) {
+				return deny("lane_paused_budget");
+			}
 			const meta = this.#meta();
-			const tokens = meta.supervisor_token_day === day
+			const pooled = meta.supervisor_token_day === day
 				? meta.supervisor_tokens
 				: 0;
+			const tokens = p3b
+				? (current.token_day === day ? current.tokens_used_today : 0)
+				: pooled;
 			if (meta.supervisor_token_day === day && meta.supervisor_turn_id) {
 				return deny("supervisor_busy");
 			}
@@ -2177,13 +3276,18 @@ export class PolicyStore {
 				lane,
 			);
 			const turn_id = generatedId();
+			this.#run(
+				"INSERT INTO supervisor_daily_turns VALUES (?,?) ON CONFLICT(day) DO UPDATE SET turns = excluded.turns",
+				day,
+				turns + 1,
+			);
 			const remaining_tokens = caps.maxTokensPerDay - tokens;
 			// One in-flight grant per host. On a crash, its maximum stays charged until the next UTC day.
 			this.#run(
 				`UPDATE store_meta SET supervisor_token_day = ?, supervisor_tokens = ?,
 				supervisor_turn_id = ?, supervisor_turn_lane = ?, supervisor_turn_max = ?`,
 				day,
-				caps.maxTokensPerDay,
+				pooled + remaining_tokens,
 				turn_id,
 				lane,
 				remaining_tokens,
@@ -2203,6 +3307,7 @@ export class PolicyStore {
 			lane,
 		);
 		this.#append(lane, "supervisor_budget_paused", {});
+		this.#abandonActiveBatches(lane);
 		return deny("lane_paused_budget");
 	}
 

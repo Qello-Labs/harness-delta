@@ -42,6 +42,17 @@ export const sortedUnique = (schema) =>
 	z.array(schema).max(256).refine((values) =>
 		values.every((value, i) => i === 0 || values[i - 1] < value)
 	);
+export const reviewBindingSchema = z.strictObject({
+	review_claim_id: opaqueId,
+	lane: laneSchema,
+	generation: numericId,
+	tree_sha: sha,
+	base_commit: sha,
+	evidence_digests: sortedUnique(digest).refine((values) =>
+		values.length > 0
+	),
+	brief_digest: digest,
+});
 const limits = z.strictObject({
 	max_requests: count,
 	max_tokens: count,
@@ -56,6 +67,73 @@ const permitStep = z.strictObject({
 	prerequisite_step_index: count.nullable(),
 	limits,
 });
+
+export const trialPreventiveLimitsSchema = z.strictObject({
+	allowed_destinations: sortedUnique(
+		z.string().regex(/^[a-z0-9.-]{1,253}:[1-9]\d{0,4}$/u)
+			.refine((value) => Number(value.split(":")[1]) <= 65535),
+	).refine((values) => values.length > 0),
+	max_tunnels: count.positive(),
+	tunnel_deadline_ms: count.positive(),
+	max_wall_ms: count.positive(),
+	model: boundedSlug,
+	effort: boundedSlug,
+	invocation_count: z.literal(1),
+	max_in_flight_at_close: count,
+	max_overlapping_per_tunnel: count.positive(),
+});
+export const trialNonDollarEnvelopeSchema = z.strictObject({
+	subscription_account_id: opaqueId,
+	max_scenarios_per_batch: count.positive(),
+	max_wall_ms_per_batch: count.positive(),
+	max_tokens_per_batch: count.positive(),
+	max_batches_per_month: count.positive(),
+});
+const credentialedTrial = z.strictObject({
+	vendor_project_id: opaqueId,
+	card_approved_limit_micros: micros,
+	non_dollar_envelope: trialNonDollarEnvelopeSchema.nullable(),
+	reuses_keyless_evidence_from: opaqueId.optional(),
+	steps: z.array(trialPreventiveLimitsSchema.extend({ step_index: count }))
+		.min(1).max(62),
+});
+
+function trialMatchesManifest(manifest) {
+	const trial = manifest.credentialed_trial;
+	if (!trial) return true;
+	const [b0, ...remaining] = manifest.steps;
+	const r2s = remaining.filter((step) => step.kind === "R2");
+	const r3s = remaining.filter((step) => step.kind === "R3");
+	if (
+		manifest.standing_policy_id !== null || manifest.currency !== "USD" ||
+		b0.kind !== "B0" || b0.count !== 1 ||
+		b0.prerequisite_step_index !== null || !r2s.length ||
+		r2s.length + r3s.length !== remaining.length ||
+		r2s.at(-1).step_index >= r3s[0]?.step_index ||
+		r2s.some((step) =>
+			step.count !== 1 || step.prerequisite_step_index !== b0.step_index
+		) ||
+		[b0, ...r2s].some((step) => step.limits.max_usd_micros !== 0) ||
+		trial.steps.length !== r3s.length
+	) return false;
+	const endpointAuthorities = new Set(
+		manifest.permitted_endpoints.r3.map((value) => {
+			const url = new URL(value);
+			return `${url.hostname}:${url.port || "443"}`;
+		}),
+	);
+	return trial.steps.every((entry, i) => {
+		const step = r3s[i];
+		return entry.step_index === step.step_index &&
+			entry.invocation_count === step.count &&
+			entry.max_wall_ms === step.limits.max_wall_ms &&
+			entry.model === manifest.model &&
+			entry.effort === manifest.effort &&
+			entry.allowed_destinations.every((target) =>
+				endpointAuthorities.has(target)
+			);
+	});
+}
 
 function orderedSteps(steps) {
 	return steps.every((step, index) => {
@@ -121,10 +199,11 @@ export const permitManifestSchema = z.strictObject({
 	standing_policy_id: opaqueId.nullable(),
 	standing_policy_digest: digest.nullable(),
 	not_after: utc,
+	credentialed_trial: credentialedTrial.optional(),
 }).refine((manifest) =>
 	(manifest.standing_policy_id === null) ===
 		(manifest.standing_policy_digest === null)
-);
+).refine(trialMatchesManifest);
 
 export function canonicalJson(value) {
 	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -281,10 +360,13 @@ export function projectOpsCard(input) {
 		generation,
 		not_after,
 		scope_digest: computeScopeDigest(manifest),
-		total_max_usd_micros: steps.reduce(
-			(sum, step) => sum + step.count * step.limits.max_usd_micros,
-			0,
-		),
+		total_max_usd_micros:
+			manifest.credentialed_trial?.card_approved_limit_micros ??
+				steps.reduce(
+					(sum, step) =>
+						sum + step.count * step.limits.max_usd_micros,
+					0,
+				),
 	});
 	return opsCardProjectionSchema.parse({
 		...card,

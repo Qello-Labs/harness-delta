@@ -1,5 +1,5 @@
 import type { Lane, LaneState, ModelContext, PermitManifest, StepKind } from "./protocol.mjs";
-import type { AnchorOrder, AnchorPayload, CardOrder, Destination, PolicyReadClient, RemoteAnchor } from "./principals.mjs";
+import type { AnchorOrder, AnchorPayload, CardOrder, Destination, PolicyReadClient, RemoteAnchor, ReviewBinding } from "./principals.mjs";
 
 export function redeemPolicyDeliveryOrder<K extends "anchor" | "card">(
   policy: object, order: Extract<AnchorOrder | CardOrder, { kind: K }>, kind: K,
@@ -13,6 +13,8 @@ export interface PolicyOptions {
   syntheticStoreMarker: "p2a_isolated_synthetic";
   operationalStorePath?: string;
   reviewChannelDir?: string;
+  reviewerUid?: number;
+  p3b?: boolean;
   clock: { now(): number };
   readClient: PolicyReadClient;
   destination: Destination;
@@ -27,6 +29,19 @@ export interface LaneRow {
   tokens_used_today: number; token_day: string | null;
 }
 export interface ClaimRequest { card_id: string; step_index: number; scope_digest: string; claimDeadlineMs: number }
+export interface TrialBatchRow {
+  readonly card_id: string;
+  readonly lane: Lane;
+  readonly key_hash: string;
+  readonly state: "active" | "vendor_invalidation_pending" | "invalidated";
+  readonly next_step_index: number | null;
+}
+export interface TrialSettlement {
+  readonly card_id: string;
+  readonly claim_id: string;
+  readonly spent_micros: number;
+  readonly evidence_digest: string;
+}
 export interface ClaimRow {
   claim_id: string; card_id: string; lane: Lane; generation: number; step_index: number; step_kind: StepKind; scope_digest: string;
   source_digest: string; dependencies_digest: string; reserved_micros: number; claim_deadline: number; created_at: number;
@@ -65,16 +80,39 @@ export interface EffectEvidence extends Omit<ReviewSubject, "base_commit"> {
 }
 export interface LaunchOrder { ok: true; claim_id: string; intent_id: string; manifest: PermitManifest; step_index: number }
 export interface LaunchReceipt { receipt_id: string; started_at: string }
+export type TrialLaunchRefusal = "host_quarantined" | "batch_ended_no_continuation" | "r3_launcher_setup_failed";
+export interface CredentialedTrialExecutorPort {
+  registerTrialBatch(input: { card_id: string; key_hash: string }): Outcome;
+  endTrialBatch(cardId: string): Outcome;
+  createKeylessClaim(request: ClaimRequest): Outcome<{ claim_id: string }>;
+  createTrialClaim(request: ClaimRequest, input: { key_hash: string; max_exposure_micros: number }): Outcome<{ claim_id: string }>;
+  commitDispatchIntent(claimId: string, input: { launchDeadlineMs: number }): Outcome<{ intent_id: string }>;
+  freshLaunchCheck(intentId: string): LaunchOrder | Failure;
+  recordLaunchReceipt(intentId: string, receipt: LaunchReceipt): Outcome;
+  refuseTrialLaunch(intentId: string, reason: TrialLaunchRefusal): Failure;
+  completeTrialClaim(claimId: string, evidence: EffectEvidence, cleanupVerified: boolean): Outcome<{ historical: boolean }>;
+  completeKeylessClaim(claimId: string, evidence: EffectEvidence): Outcome<{ historical: boolean }>;
+}
 export interface SupervisorBudget { maxWakesPerLanePerHour: number; maxTokensPerDay: number }
 export type StepRequest = { kind: "fix" | "review" } | { kind: "run"; permit: ClaimRequest };
 export type LocalTransition = { kind: "reconciled" | "local_gates_passed" } | { kind: "judged"; judgment: "unchanged" | "changed" | "unknown" };
 export function checkTrustedTime(now: number, dateHeader: unknown): Outcome;
+export function isConfirmedTrialRunInvalidated(policy: unknown, runId: string): boolean;
 export class PolicyStore {
   constructor(options: PolicyOptions);
   close(): void;
+  bindCredentialedTrialExecutor(executor: object): CredentialedTrialExecutorPort;
   lane(lane: Lane): LaneRow;
   claim(id: string): ClaimRow | undefined;
   card(id: string): CardRow | undefined;
+  trialBatch(cardId: string): TrialBatchRow | undefined;
+  trialClaims(cardId: string): ClaimRow[];
+  trialSettlementReviewBinding(input: TrialSettlement): ReviewBinding | null;
+  reconcileTrialSettlement(input: TrialSettlement, filePath: string): Outcome;
+  registerTrialBatch(input: { card_id: string; key_hash: string }): Failure;
+  endTrialBatch(cardId: string): Failure;
+  openTrialInvalidationTask(input: { card_id: string; task_id: string; nonce: string; not_after: string }): Outcome;
+  confirmVendorInvalidation(cardId: string): Outcome;
   intent(id: string): IntentRow | undefined;
   events(lane: Lane): EventRow[];
   pendingAnchors(): (AnchorPayload & { anchor_id: string; intent_id: string | null; created_at: string })[];
@@ -92,7 +130,9 @@ export class PolicyStore {
   openCard(input: PermitManifest): Outcome<{ scope_digest: string }>;
   queueClaim(input: ClaimRequest): Outcome<{ queue_id: string }>;
   createClaim(input: ClaimRequest): Outcome<{ claim_id: string }>;
+  createTrialClaim(request: ClaimRequest, input: { key_hash: string; max_exposure_micros: number }): Failure;
   commitDispatchIntent(claimId: string, input: { launchDeadlineMs: number }): Outcome<{ intent_id: string }>;
+  refuseTrialLaunch(intentId: string, reason: TrialLaunchRefusal): Failure;
   freshLaunchCheck(intentId: string): LaunchOrder | Failure;
   recordLaunchReceipt(intentId: string, receipt: LaunchReceipt): Outcome;
   expireStaleClaims(): Outcome<{ expired_count: number }>;
@@ -105,6 +145,7 @@ export class PolicyStore {
   recordSyntheticMerge(queueId: string, newMainBaseDigest: string): Outcome;
   closeEvidenceOnly(cardId: string): Outcome<{ impl_change: boolean }>;
   completeClaim(claimId: string, input: EffectEvidence): Outcome<{ historical: boolean }>;
+  completeTrialClaim(claimId: string, evidence: EffectEvidence, cleanupVerified: boolean): Failure;
   completeWorker(input: Pick<WorkerOrder, "claim_id" | "lane" | "generation"> & { review_subject: ReviewSubject }): Outcome;
   submitReviewAttestation(input: { lane: Lane; reviewClaimId: string; filePath: string }): Outcome;
   modelContext(lane: Lane, release?: unknown): ModelContext;

@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { ReviewBinding } from "./principals.mjs";
 
 export type Lane = "codex" | "claude_code";
 export type StepKind = "B0" | "R2" | "R3";
@@ -21,6 +22,31 @@ export interface PermitStep {
   count: number;
   prerequisite_step_index: number | null;
   limits: { max_requests: number; max_tokens: number; max_wall_ms: number; max_usd_micros: number };
+}
+export interface TrialPreventiveLimits {
+  readonly allowed_destinations: readonly string[];
+  readonly max_tunnels: number;
+  readonly tunnel_deadline_ms: number;
+  readonly max_wall_ms: number;
+  readonly model: string;
+  readonly effort: string;
+  readonly invocation_count: 1;
+  readonly max_in_flight_at_close: number;
+  readonly max_overlapping_per_tunnel: number;
+}
+export interface TrialNonDollarEnvelope {
+  readonly subscription_account_id: string;
+  readonly max_scenarios_per_batch: number;
+  readonly max_wall_ms_per_batch: number;
+  readonly max_tokens_per_batch: number;
+  readonly max_batches_per_month: number;
+}
+export interface CredentialedTrialManifest {
+  readonly vendor_project_id: string;
+  readonly card_approved_limit_micros: number;
+  readonly non_dollar_envelope: TrialNonDollarEnvelope | null;
+  readonly reuses_keyless_evidence_from?: string;
+  readonly steps: readonly (TrialPreventiveLimits & { readonly step_index: number })[];
 }
 export interface PermitManifest {
   schema_version: 2;
@@ -61,6 +87,7 @@ export interface PermitManifest {
   standing_policy_id: string | null;
   standing_policy_digest: string | null;
   not_after: string;
+  credentialed_trial?: CredentialedTrialManifest;
 }
 export interface ReleaseMetadata {
   kind: "untrusted_release_metadata";
@@ -115,6 +142,9 @@ export const sha: z.ZodString;
 export const nonce: z.ZodString;
 export const utc: z.ZodType<string>;
 export function sortedUnique<T extends string>(schema: z.ZodType<T>): z.ZodType<T[]>;
+export const reviewBindingSchema: z.ZodType<ReviewBinding>;
+export const trialPreventiveLimitsSchema: z.ZodType<TrialPreventiveLimits>;
+export const trialNonDollarEnvelopeSchema: z.ZodType<TrialNonDollarEnvelope>;
 export const permitManifestSchema: z.ZodType<PermitManifest>;
 export const modelContextSchema: z.ZodType<ModelContext>;
 export const opsCardProjectionSchema: z.ZodType<OpsCardProjection>;
