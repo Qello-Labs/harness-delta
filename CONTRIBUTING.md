@@ -112,7 +112,8 @@ working tree can differ from the commit. Hooks do not stage or modify source fil
 They do not enforce commit-message language or replace independent review.
 Implementation changes still require the full `npm run check` before completion;
 a successful related run is not that completion gate. CI disables hook installation
-with `HUSKY=0` and runs the full checks explicitly, on Node 24 only, not Node 26.
+with `HUSKY=0` and runs the [CI jobs](#ci) on Node 24 only. Unlike local
+`npm run check`, those jobs do not explicitly check generated tool-version assets or formatting.
 Hooks can be bypassed locally, so CI and independent review remain required
 verification layers; a passing hook is not proof that the staged snapshot passed.
 

@@ -176,8 +176,8 @@ only the labeled scope, not full historical coverage or runtime compatibility.
 
 ## Schedule local discovery
 
-Use private local paths. Share the database between both products and keep the
-anchor file outside the database directory.
+In local anchoring mode, share the private database between both products and keep the
+anchor file outside the database directory. After transition, follow the [anchored-mode instructions](#p2c-anchored-mode-transition) instead.
 
 ```sh
 out="$HOME/tool-update-records"
@@ -258,7 +258,7 @@ human at or after the task was issued. A secret-shaped comment sets the local
 `secret_incident_detected` flag without printing the comment or echoing it
 remotely. Synthetic confirmation is not evidence of a real phone notification.
 
-These commands are notifications only. The operational store stays in local
+These commands are notifications only. They do not change the store's
 anchoring mode. They publish no authority-bearing events or anchors, start no
 runs, and make no support or admission claim.
 
@@ -1027,8 +1027,9 @@ blocks both lanes. Only an independent `hd-reviewer` clearance lifts it.
 
 P3b adds the runtime for card-approved credentialed trials. Here it's implemented
 and tested with synthetic credentials, loopback targets and Node child processes
-only. No live vendor trial has run, and this guide documents no command that starts
-one. A first live trial needs host activation and its own approval.
+only. A separate contained R3 trial on Codex CLI `0.175.0` informed the ordinary-window
+renewal, not exact-version admission. This guide provides no live trial command;
+each live trial requires host activation and its own approval.
 
 The cycle per product is B0, R2, independent R2 review, R3, then independent R3
 evidence review. R3 is refused unless B0 was acquired, R2 met its fixed criteria
@@ -1150,8 +1151,8 @@ trials, real credentials, spend, pushes, PRs, or support or admission claims.
 
 - Local historical source windows are repository declarations. They don't claim
   anything about the latest upstream release.
-- CLI tests use synthetic metadata only. Running the real tool against localhost
-  vendor binaries is a future stage that needs its own execution approval.
+- Discovery CLI tests use synthetic metadata. They do not qualify a vendor binary
+  or authorize a native run.
 - Support, qualification, admission, and default changes still follow the
   [development workflow](workflow.md) and the product requirements.
 - The approved order is registry, closed ordinary windows, difference judgment,
