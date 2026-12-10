@@ -318,6 +318,27 @@ describe('deterministic delivery scope', () => {
     });
   });
 
+  it.each([
+    'tests/tool-update-p2a-delivery-gate.test.ts',
+    'tests/tool-update-p2b-delivery-gate.test.ts',
+    'tests/tool-update-p2c-delivery-gate.test.ts',
+    'tests/tool-update-p3a-delivery-gate.test.ts',
+    'tests/tool-update-p3b-credentialed-trials.test.ts',
+    'tests/tool-update-event-log.test.ts',
+    'tests/tool-update-ops-notification.test.ts',
+    'tests/tool-update-scheduled-discovery.test.ts'
+  ])('refuses offline proposals changing control-plane test artifact %s', file => {
+    expect(
+      checkDeliveryScope({
+        prType: 'offline_proposal',
+        changedFiles: [file]
+      })
+    ).toEqual({
+      ok: false,
+      reason: 'scope_file_not_allowlisted'
+    });
+  });
+
   it.each(
     [
       ['scripts/tool-update/../sample.mjs'],
@@ -1099,19 +1120,21 @@ describe('Policy-held D12 proof', () => {
     }
   );
 
-  it.each([{ requiredApprovingReviewCount: 0 }, { dismissStaleReviews: false }])(
-    'does not accept a matching proof if the live config does not enforce approvals: %j',
-    async options => {
-      const { server, intent } = await openFake({
-        ...options,
-        mode: 'merge_queue'
-      });
-      expect(await new DeliveryMergeExecutor({ mergeClient: server.client }).merge(intent)).toEqual({
-        ok: false,
-        reason: 'delivery_blocked_d12'
-      });
+  it.each([
+    { requiredApprovingReviewCount: 0 },
+    {
+      dismissStaleReviews: false
     }
-  );
+  ])('does not accept a matching proof if the live config does not enforce approvals: %j', async options => {
+    const { server, intent } = await openFake({
+      ...options,
+      mode: 'merge_queue'
+    });
+    expect(await new DeliveryMergeExecutor({ mergeClient: server.client }).merge(intent)).toEqual({
+      ok: false,
+      reason: 'delivery_blocked_d12'
+    });
+  });
 });
 
 describe('fresh remote merge evidence', () => {

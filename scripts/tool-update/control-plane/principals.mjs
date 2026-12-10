@@ -9,16 +9,7 @@ import {
 import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { redeemPolicyDeliveryOrder } from "./policy-store.mjs";
-import {
-	canonicalJson,
-	digest,
-	laneSchema,
-	numericId,
-	opaqueId,
-	sha,
-	sortedUnique,
-	utc,
-} from "./protocol.mjs";
+import { canonicalJson, reviewBindingSchema, utc } from "./protocol.mjs";
 
 const principal = (allowed, forbidden) =>
 	Object.freeze({
@@ -181,17 +172,7 @@ export function inspectLocalPath(input, kind, missingFileAllowed = false) {
 	return lstatSync(current);
 }
 
-export const reviewBindingSchema = z.strictObject({
-	review_claim_id: opaqueId,
-	lane: laneSchema,
-	generation: numericId,
-	tree_sha: sha,
-	base_commit: sha,
-	evidence_digests: sortedUnique(digest).refine((values) =>
-		values.length > 0
-	),
-	brief_digest: digest,
-});
+export { reviewBindingSchema } from "./protocol.mjs";
 export const reviewAttestationSchema = reviewBindingSchema.extend({
 	schema_version: z.literal(1),
 	kind: z.literal("review_attestation"),
@@ -202,10 +183,21 @@ export const reviewAttestationSchema = reviewBindingSchema.extend({
 });
 
 const failedReview = (reason) => ({ ok: false, reason, escalate: true });
-function readDirectReview(channelDir, filePath) {
+function reviewOwnerIsPinned(stat, reviewerUid) {
+	return reviewerUid === undefined ||
+		(stat.uid === reviewerUid && (stat.mode & 0o022) === 0);
+}
+
+function readDirectReview(channelDir, filePath, reviewerUid) {
 	const dir = inspectLocalPath(channelDir, "directory");
 	if (dirname(filePath) !== channelDir) throw new Error("unsafe_review_path");
 	const original = inspectLocalPath(filePath, "file");
+	if (
+		!reviewOwnerIsPinned(dir, reviewerUid) ||
+		!reviewOwnerIsPinned(original, reviewerUid)
+	) {
+		throw new Error("unsafe_review_path");
+	}
 	const fd = openSync(
 		filePath,
 		constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -215,6 +207,8 @@ function readDirectReview(channelDir, filePath) {
 		const stillDirectory = inspectLocalPath(channelDir, "directory");
 		if (
 			!actual.isFile() || actual.nlink !== 1 ||
+			!reviewOwnerIsPinned(actual, reviewerUid) ||
+			!reviewOwnerIsPinned(stillDirectory, reviewerUid) ||
 			actual.ino !== original.ino || actual.dev !== original.dev ||
 			actual.size > 32768 || stillDirectory.ino !== dir.ino ||
 			stillDirectory.dev !== dir.dev
@@ -226,11 +220,11 @@ function readDirectReview(channelDir, filePath) {
 }
 
 export function readReviewAttestation(
-	{ channelDir, filePath, expectedClaim },
+	{ channelDir, filePath, expectedClaim, reviewerUid },
 ) {
 	let text;
 	try {
-		text = readDirectReview(channelDir, filePath);
+		text = readDirectReview(channelDir, filePath, reviewerUid);
 	} catch {
 		return failedReview("forged_review_channel");
 	}

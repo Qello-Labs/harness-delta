@@ -1,4 +1,5 @@
 import type { Lane } from './protocol.mjs';
+import type { PolicyStore } from './policy-store.mjs';
 import type { ReviewBinding } from './principals.mjs';
 
 export type RunnerUser = 'hd-runner-codex' | 'hd-runner-claude';
@@ -70,14 +71,23 @@ export function runContainedProcessGroup(input: {
   readonly command: string;
   readonly args?: readonly string[];
   readonly cwd?: string;
-  readonly env?: { readonly HOME?: string; readonly TMPDIR?: string };
+  readonly env?: {
+    readonly HOME?: string;
+    readonly TMPDIR?: string;
+    readonly HTTPS_PROXY?: string;
+    readonly CODEX_HOME?: string;
+    readonly CLAUDE_CONFIG_DIR?: string;
+    readonly OPENAI_API_KEY?: string;
+    /** Synthetic fixture credential only; must begin with `synthetic-`. */
+    readonly HARNESS_DELTA_TRIAL_OAUTH?: string;
+  };
   readonly maxWallMs: number;
   readonly graceMs?: number;
   readonly signal?: AbortSignal;
   /** Optional additional check that can veto, but cannot replace, the OS proof. */
   readonly teardownCheck?: (pgid: number) => boolean;
 }): Promise<ProcessGroupResult>;
-export function runR2BackendDeniedProbe(): Promise<{
+export function runR2BackendDeniedProbe(input?: { readonly maxWallMs?: number; readonly teardownCheck?: (pgid: number) => boolean }): Promise<{
   readonly ok: true;
   readonly backend_denied: true;
   readonly teardown_verified: true;
@@ -96,7 +106,15 @@ export function scanCredentialResidue(input: {
   readonly maxDepth?: number;
 }): ResidueScan;
 
-type TriggerReason = ResidueReason | 'teardown_unverified' | 'proxy_cleanup_unverified' | 'residue_cleanup_uncertain' | 'cleanup_outcome_invalid';
+type TriggerReason =
+  | ResidueReason
+  | 'teardown_unverified'
+  | 'proxy_cleanup_unverified'
+  | 'local_roots_cleanup_unverified'
+  | 'residue_cleanup_uncertain'
+  | 'cleanup_outcome_invalid'
+  | 'credentialed_cleanup_pending'
+  | 'quarantine_state_corrupt';
 interface QuarantineTrigger {
   readonly quarantine_id: string;
   readonly trigger_lane: Lane | null;
@@ -108,6 +126,7 @@ export type QuarantineState =
   | (QuarantineTrigger & {
       readonly quarantined: true;
       readonly first_trigger: QuarantineTrigger | null;
+      readonly credentialed_run_ids?: readonly string[];
     });
 export interface QuarantineClearance {
   readonly quarantine_id: string;
@@ -118,20 +137,44 @@ export interface QuarantineClearance {
 }
 export type ClearanceResult = { readonly ok: true } | {
   readonly ok: false;
-  readonly reason: 'quarantine_clearance_invalid' | 'forged_review_channel' | 'same_model_family';
+  readonly reason:
+    | 'quarantine_clearance_invalid'
+    | 'forged_review_channel'
+    | 'same_model_family'
+    | 'quarantine_state_write_failed'
+    | 'affected_key_revocation_unconfirmed';
 };
-/** In-memory host gate. Restart-safe persistence is not provided by this primitive. */
+/** Provisions a missing state file in a trusted directory; throws if the file or its lock already exists. */
+export function initializeQuarantineStateFile(stateFile: string): void;
+/** Shared host gate; in memory unless configured with a durable state file. */
 export class HostQuarantineController {
   constructor(input: {
     readonly approverUserId: number;
     readonly reviewerUid: number;
     readonly reviewChannelDir: string;
     readonly reviewSubject: Readonly<Pick<ReviewBinding, 'generation' | 'tree_sha' | 'base_commit' | 'evidence_digests'>>;
+    /** Canonical absolute path to a provisioned state file; reserves a sibling `.lock` interlock. */
+    readonly stateFile?: string;
   });
+  /** Reports configuration, not store health; always check `isLaneAllowed` before launch. */
+  get persistent(): boolean;
   get state(): QuarantineState;
   isLaneAllowed(lane: Lane): { readonly ok: true } |
     { readonly ok: false; readonly reason: 'host_quarantined'; readonly quarantine_id: string };
+  beginCredentialedCleanup(input: { readonly lane: Lane; readonly run_id: string }):
+    { readonly ok: true; readonly authority: object } |
+    { readonly ok: false; readonly reason: 'cleanup_outcome_invalid' | 'host_quarantined' };
+  finishCredentialedCleanup(authority: object, outcome: unknown): QuarantineState;
+  /** `local_roots_cleaned: false` is an independent quarantine trigger; omission is allowed. */
   recordCleanupOutcome(input: unknown): QuarantineState;
+  recordCredentialedCleanupOutcome(input: {
+    readonly lane: Lane;
+    readonly run_id: string;
+    readonly teardown_verified: boolean;
+    readonly proxy_closed: boolean;
+    readonly local_roots_cleaned: boolean;
+    readonly residue_scan: ResidueScan;
+  }): QuarantineState;
   expectedClearanceReview(input: QuarantineClearance): ReviewBinding;
-  clearQuarantine(clearance: unknown): ClearanceResult;
+  clearQuarantine(clearance: unknown, policy?: PolicyStore): ClearanceResult;
 }

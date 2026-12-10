@@ -89,5 +89,5 @@ export function assertDeliveryWriteClient(port: unknown): asserts port is Delive
 export function pathsOverlap(first: string, second: string): boolean;
 export function inspectLocalPath(input: string, kind: "file" | "directory", missingFileAllowed?: boolean): Stats | null;
 export function readReviewAttestation(input: {
-  channelDir: string; filePath: string; expectedClaim: ReviewBinding;
+  channelDir: string; filePath: string; expectedClaim: ReviewBinding; reviewerUid?: number;
 }): ReviewResult;

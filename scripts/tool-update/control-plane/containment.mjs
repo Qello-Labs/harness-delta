@@ -4,28 +4,33 @@ import { createHash, randomUUID } from "node:crypto";
 import {
 	closeSync,
 	constants,
+	fchmodSync,
 	fstatSync,
+	fsyncSync,
+	linkSync,
 	lstatSync,
 	opendirSync,
 	openSync,
 	readSync,
+	renameSync,
+	unlinkSync,
+	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import { connect, isIPv4 } from "node:net";
-import { isAbsolute, join, parse, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { debuglog } from "node:util";
 import { z } from "zod";
-import {
-	pathsOverlap,
-	readReviewAttestation,
-	reviewBindingSchema,
-} from "./principals.mjs";
+import { isConfirmedTrialRunInvalidated } from "./policy-store.mjs";
+import { pathsOverlap, readReviewAttestation } from "./principals.mjs";
 import {
 	canonicalJson,
 	digest,
 	laneSchema,
 	numericId,
 	opaqueId,
+	reviewBindingSchema,
 	utc,
 } from "./protocol.mjs";
 
@@ -405,6 +410,8 @@ export async function verifyProcessTreeTeardown(
 	return { teardown_verified: false, surviving_pids: survivingPids };
 }
 
+const envValue = z.string().min(1).refine((value) => !/[\0\r\n]/u.test(value));
+const childProcessDebug = debuglog("child_process");
 const processSchema = z.strictObject({
 	command: z.string().min(1),
 	args: z.array(z.string()).default([]),
@@ -412,6 +419,19 @@ const processSchema = z.strictObject({
 	env: z.strictObject({
 		HOME: nonRootPath.optional(),
 		TMPDIR: nonRootPath.optional(),
+		HTTPS_PROXY: envValue.optional(),
+		CODEX_HOME: nonRootPath.optional(),
+		CLAUDE_CONFIG_DIR: nonRootPath.optional(),
+		OPENAI_API_KEY: envValue
+			.refine((value) =>
+				/^sk-test-synthetic-[A-Za-z0-9_-]{12,200}$/u.test(value)
+			)
+			.optional(),
+		HARNESS_DELTA_TRIAL_OAUTH: envValue
+			.refine((value) =>
+				/^ya29\.synthetic-[A-Za-z0-9_-]{12,200}$/u.test(value)
+			)
+			.optional(),
 	}).default({}),
 	maxWallMs: timerMs,
 	graceMs: z.int().nonnegative().max(5000).default(200),
@@ -458,13 +478,23 @@ function observeProcess(child, maxWallMs, abort) {
 	};
 }
 
-export async function runContainedProcessGroup(
+const invalidContainedProcess = "invalid_contained_process";
+
+export function runContainedProcessGroup(input) {
+	try {
+		return spawnContainedProcessGroup(input);
+	} catch {
+		return Promise.reject(new Error(invalidContainedProcess));
+	}
+}
+
+function spawnContainedProcessGroup(
 	{ signal: abort, teardownCheck, ...input },
 ) {
 	const { command, args, cwd, env, maxWallMs, graceMs } = parseOrThrow(
 		processSchema,
 		input,
-		"invalid_contained_process",
+		invalidContainedProcess,
 	);
 	const noProcess = {
 		ok: false,
@@ -477,13 +507,39 @@ export async function runContainedProcessGroup(
 		stdout_bytes: 0,
 		stderr_bytes: 0,
 	};
-	if (abort?.aborted) return noProcess;
-	const child = spawn(command, args, {
-		cwd,
-		detached: true,
-		stdio: ["ignore", "pipe", "pipe"],
-		env: { PATH: "/usr/bin:/bin", LC_ALL: "C", ...env },
+	let child;
+	try {
+		if (abort?.aborted) return Promise.resolve(noProcess);
+		// Node's child_process debug output dumps the spawn environment.
+		if (
+			childProcessDebug.enabled &&
+			(env.OPENAI_API_KEY || env.HARNESS_DELTA_TRIAL_OAUTH ||
+				env.HTTPS_PROXY)
+		) throw new Error(invalidContainedProcess);
+		Object.assign(env, { PATH: "/usr/bin:/bin", LC_ALL: "C" });
+		child = spawn(command, args, {
+			cwd,
+			detached: true,
+			stdio: ["ignore", "pipe", "pipe"],
+			env,
+		});
+	} finally {
+		// JS strings cannot be zeroed. Drop every local env value before handing
+		// off to a separate async frame; the caller owns its input object.
+		for (const key of Object.keys(env)) delete env[key];
+	}
+	return awaitContainedProcessGroup(child, {
+		maxWallMs,
+		graceMs,
+		abort,
+		teardownCheck,
 	});
+}
+
+async function awaitContainedProcessGroup(
+	child,
+	{ maxWallMs, graceMs, abort, teardownCheck },
+) {
 	const observed = observeProcess(child, maxWallMs, abort);
 	const pgid = child.pid;
 	await observed.done;
@@ -530,7 +586,9 @@ request.on('error', () => { process.exitCode = 1; });
 request.end();
 `;
 
-export async function runR2BackendDeniedProbe() {
+export async function runR2BackendDeniedProbe(
+	{ maxWallMs = 2000, teardownCheck } = {},
+) {
 	const proxy = await createContainmentConnectProxy({
 		allowedDestinations: [],
 		maxTunnels: 0,
@@ -540,7 +598,8 @@ export async function runR2BackendDeniedProbe() {
 		const result = await runContainedProcessGroup({
 			command: process.execPath,
 			args: ["-e", deniedProbeScript, String(proxy.port)],
-			maxWallMs: 2000,
+			maxWallMs,
+			teardownCheck,
 		});
 		const { tunnels_opened, tunnels_denied } = proxy.telemetry();
 		if (!result.ok || tunnels_opened !== 0 || tunnels_denied < 1) {
@@ -748,6 +807,7 @@ const cleanupSchema = z.strictObject({
 	run_id: opaqueId,
 	teardown_verified: z.boolean(),
 	proxy_closed: z.boolean(),
+	local_roots_cleaned: z.boolean().optional(),
 	residue_scan: z.strictObject({
 		cleanup_certain: z.boolean(),
 		files_scanned: z.int().nonnegative(),
@@ -759,6 +819,9 @@ const cleanupSchema = z.strictObject({
 function cleanupTrigger(outcome) {
 	if (!outcome.teardown_verified) return "teardown_unverified";
 	if (!outcome.proxy_closed) return "proxy_cleanup_unverified";
+	if (outcome.local_roots_cleaned === false) {
+		return "local_roots_cleanup_unverified";
+	}
 	const { cleanup_certain, reason, matched_hash_count } =
 		outcome.residue_scan;
 	if (!cleanup_certain || reason !== null || matched_hash_count > 0) {
@@ -778,7 +841,206 @@ const quarantineConfigSchema = z.strictObject({
 	reviewerUid: numericId,
 	reviewChannelDir: nonRootPath,
 	reviewSubject: reviewSubjectSchema,
+	stateFile: nonRootPath.optional(),
 });
+const corruptState = "quarantine_state_corrupt";
+const quarantineTriggerSchema = z.strictObject({
+	quarantine_id: z.uuid(),
+	trigger_lane: laneSchema.nullable(),
+	trigger_reason: z.enum([
+		...residueReasons.options,
+		"teardown_unverified",
+		"proxy_cleanup_unverified",
+		"local_roots_cleanup_unverified",
+		"residue_cleanup_uncertain",
+		"cleanup_outcome_invalid",
+		"credentialed_cleanup_pending",
+		corruptState,
+	]),
+	run_id: opaqueId.nullable(),
+});
+const quarantineStateSchema = z.discriminatedUnion("quarantined", [
+	z.strictObject({ quarantined: z.literal(false) }),
+	quarantineTriggerSchema.extend({
+		quarantined: z.literal(true),
+		first_trigger: quarantineTriggerSchema.nullable(),
+		credentialed_run_ids: z.array(opaqueId).optional(),
+	}),
+]);
+const openHost = Object.freeze({ quarantined: false });
+const MAX_QUARANTINE_BYTES = 1024 * 1024;
+const createPrivateFile = constants.O_WRONLY | constants.O_CREAT |
+	constants.O_EXCL | NO_FOLLOW;
+
+function lstatIfPresent(path) {
+	try {
+		return lstatSync(path);
+	} catch (error) {
+		if (error.code !== "ENOENT") throw error;
+		return null;
+	}
+}
+
+function quarantineOwner(stat) {
+	return (!process.getuid || stat.uid === process.getuid()) &&
+		(!process.geteuid || stat.uid === process.geteuid());
+}
+
+function quarantineParent(path) {
+	const stat = inspectPath(dirname(path), (ancestor) => {
+		// A writable ancestor is safe only if sticky semantics protect its trusted child.
+		if (
+			(ancestor.uid !== 0 && !quarantineOwner(ancestor)) ||
+			((ancestor.mode & 0o022) !== 0 && (ancestor.mode & 0o1000) === 0)
+		) throw new Error(corruptState);
+	});
+	if (
+		!stat.isDirectory() || !quarantineOwner(stat) ||
+		(stat.mode & 0o022) !== 0
+	) throw new Error(corruptState);
+	return stat;
+}
+
+function assertQuarantineParent(path, original) {
+	const current = quarantineParent(path);
+	if (current.dev !== original.dev || current.ino !== original.ino) {
+		throw new Error(corruptState);
+	}
+}
+
+function readQuarantineState(path) {
+	const stat = lstatSync(path);
+	if (
+		!stat.isFile() || stat.nlink !== 1 ||
+		(stat.mode & 0o7777) !== 0o600 || !quarantineOwner(stat)
+	) throw new Error(corruptState);
+	const bytes = readResidueFile(path, stat, MAX_QUARANTINE_BYTES);
+	try {
+		const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		const state = parseOrThrow(
+			quarantineStateSchema,
+			JSON.parse(text),
+			corruptState,
+		);
+		if (state.quarantined) {
+			Object.freeze(state.first_trigger);
+			Object.freeze(state.credentialed_run_ids);
+		}
+		return Object.freeze(state);
+	} finally {
+		bytes.fill(0);
+	}
+}
+
+function writeQuarantineState(path, state, initialize) {
+	const serialized = canonicalJson(state);
+	if (Buffer.byteLength(serialized) > MAX_QUARANTINE_BYTES) {
+		throw new Error(corruptState);
+	}
+	const tempPath = join(dirname(path), `.quarantine-${randomUUID()}.tmp`);
+	const fd = openSync(tempPath, createPrivateFile, 0o600);
+	try {
+		try {
+			fchmodSync(fd, 0o600);
+			writeFileSync(fd, serialized);
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+		if (initialize) linkSync(tempPath, path);
+		else renameSync(tempPath, path);
+	} finally {
+		if (lstatIfPresent(tempPath)) unlinkSync(tempPath);
+	}
+}
+
+function mutateQuarantineState(path, nextState, initialize = false) {
+	const parent = quarantineParent(path);
+	const lockPath = `${path}.lock`;
+	const dir = openSync(dirname(path), OPEN_READ | constants.O_DIRECTORY);
+	let next;
+	try {
+		if (!unchanged(parent, fstatSync(dir))) throw new Error(corruptState);
+		closeSync(openSync(lockPath, createPrivateFile, 0o600));
+		// Keep the durable interlock on an interrupted or failed write, including
+		// a failure after the state rename but before it is synced to disk.
+		fsyncSync(dir);
+		assertQuarantineParent(path, parent);
+		next = initialize
+			? (lstatIfPresent(path) === null ? openHost : null)
+			: nextState(readQuarantineState(path));
+		assertQuarantineParent(path, parent);
+		if (next !== null) {
+			writeQuarantineState(path, next, initialize);
+			fsyncSync(dir);
+		}
+		assertQuarantineParent(path, parent);
+	} finally {
+		closeSync(dir);
+	}
+	unlinkSync(lockPath);
+	return next;
+}
+
+export function initializeQuarantineStateFile(stateFile) {
+	const path = parseOrThrow(nonRootPath, stateFile, corruptState);
+	quarantineParent(path);
+	if (lstatIfPresent(path) || !mutateQuarantineState(path, null, true)) {
+		throw new Error(corruptState);
+	}
+}
+
+function credentialedRuns(state) {
+	const ids = new Set(state.credentialed_run_ids);
+	// Legacy records named credential incidents only in the trigger fields.
+	for (const trigger of [state.first_trigger, state]) {
+		if (
+			trigger?.run_id && (
+				trigger.trigger_reason === "credentialed_cleanup_pending" ||
+				trigger.trigger_reason === "credential_residue_match"
+			)
+		) ids.add(trigger.run_id);
+	}
+	return ids;
+}
+
+function affectedKeysRevoked(policy, state) {
+	try {
+		for (const id of credentialedRuns(state)) {
+			if (!isConfirmedTrialRunInvalidated(policy, id)) return false;
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function quarantineIncident(prior, trigger, lane, run, credentialedRun) {
+	const ids = credentialedRun === undefined
+		? new Set()
+		: credentialedRuns(prior);
+	if (credentialedRun) ids.add(credentialedRun);
+	const first = prior.quarantined
+		? prior.first_trigger ?? Object.freeze({
+			quarantine_id: prior.quarantine_id,
+			trigger_lane: prior.trigger_lane,
+			trigger_reason: prior.trigger_reason,
+			run_id: prior.run_id,
+		})
+		: null;
+	return Object.freeze({
+		quarantined: true,
+		quarantine_id: randomUUID(),
+		trigger_lane: lane,
+		trigger_reason: trigger,
+		run_id: run,
+		first_trigger: first,
+		...(ids.size > 0
+			? { credentialed_run_ids: Object.freeze([...ids]) }
+			: {}),
+	});
+}
+
 const clearanceSchema = z.strictObject({
 	quarantine_id: opaqueId,
 	approver_user_id: numericId,
@@ -810,8 +1072,11 @@ function clearanceChannelSnapshot({ channelDir, filePath, reviewerUid }) {
 }
 
 export class HostQuarantineController {
-	#state = Object.freeze({ quarantined: false });
+	#state = openHost;
+	#readFailure;
+	#writeFailure;
 	#config;
+	#cleanupAuthorities = new WeakMap();
 
 	constructor(input) {
 		this.#config = parseOrThrow(
@@ -819,50 +1084,162 @@ export class HostQuarantineController {
 			input,
 			"invalid_quarantine_configuration",
 		);
+		this.#state = this.state;
+	}
+
+	get persistent() {
+		return this.#config.stateFile !== undefined;
 	}
 
 	get state() {
-		return this.#state;
+		const path = this.#config.stateFile;
+		if (!path) return this.#state;
+		if (this.#writeFailure) return this.#writeFailure;
+		try {
+			const parent = quarantineParent(path);
+			const lockPath = `${path}.lock`;
+			if (lstatIfPresent(lockPath)) throw new Error(corruptState);
+			const state = readQuarantineState(path);
+			assertQuarantineParent(path, parent);
+			if (lstatIfPresent(lockPath)) throw new Error(corruptState);
+			return state;
+		} catch {
+			return this.#readFailure ??= quarantineIncident(
+				openHost,
+				corruptState,
+				null,
+				null,
+			);
+		}
 	}
 
 	isLaneAllowed(lane) {
 		parseOrThrow(laneSchema, lane, "invalid_containment_lane");
-		return this.#state.quarantined
+		const state = this.state;
+		return state.quarantined
 			? {
 				ok: false,
 				reason: "host_quarantined",
-				quarantine_id: this.#state.quarantine_id,
+				quarantine_id: state.quarantine_id,
 			}
 			: { ok: true };
 	}
 
+	beginCredentialedCleanup(input) {
+		const path = this.#config.stateFile;
+		const lane = laneSchema.safeParse(input?.lane);
+		const run = opaqueId.safeParse(input?.run_id);
+		if (!path || !lane.success || !run.success) {
+			return { ok: false, reason: "cleanup_outcome_invalid" };
+		}
+		const prior = this.state;
+		if (prior.quarantined) return { ok: false, reason: "host_quarantined" };
+		try {
+			const pending = mutateQuarantineState(
+				path,
+				(state) =>
+					state.quarantined ? null : quarantineIncident(
+						state,
+						"credentialed_cleanup_pending",
+						lane.data,
+						run.data,
+						run.data,
+					),
+			);
+			if (pending === null) {
+				return { ok: false, reason: "host_quarantined" };
+			}
+			const authority = Object.freeze({});
+			this.#cleanupAuthorities.set(authority, pending);
+			return { ok: true, authority };
+		} catch {
+			this.#writeFailure = quarantineIncident(
+				prior,
+				corruptState,
+				lane.data,
+				run.data,
+				run.data,
+			);
+			return { ok: false, reason: "host_quarantined" };
+		}
+	}
+
+	finishCredentialedCleanup(authority, input) {
+		const pending = this.#cleanupAuthorities.get(authority);
+		this.#cleanupAuthorities.delete(authority);
+		const outcome = cleanupSchema.safeParse(input);
+		if (
+			!pending || !outcome.success ||
+			outcome.data.lane !== pending.trigger_lane ||
+			outcome.data.run_id !== pending.run_id ||
+			outcome.data.local_roots_cleaned === undefined
+		) {
+			return this.recordCleanupOutcome(null);
+		}
+		if (cleanupTrigger(outcome.data)) {
+			return this.recordCleanupOutcome(outcome.data);
+		}
+		const prior = this.state;
+		const marker = canonicalJson(pending);
+		if (canonicalJson(prior) !== marker) {
+			return this.recordCleanupOutcome(null);
+		}
+		try {
+			const cleared = mutateQuarantineState(
+				this.#config.stateFile,
+				(state) => canonicalJson(state) === marker ? openHost : null,
+			);
+			return cleared ?? this.recordCleanupOutcome(null);
+		} catch {
+			this.#writeFailure = prior;
+			return prior;
+		}
+	}
+
 	recordCleanupOutcome(input) {
+		return this.#recordCleanupOutcome(input, false);
+	}
+
+	recordCredentialedCleanupOutcome(input) {
+		return this.#recordCleanupOutcome(input, true);
+	}
+
+	#recordCleanupOutcome(input, credentialed) {
 		const outcome = cleanupSchema.safeParse(input);
 		const trigger = outcome.success
 			? cleanupTrigger(outcome.data)
 			: "cleanup_outcome_invalid";
-		if (trigger) {
-			const lane = laneSchema.safeParse(input?.lane);
-			const run = opaqueId.safeParse(input?.run_id);
-			const prior = this.#state;
-			const first = prior.quarantined
-				? prior.first_trigger ?? Object.freeze({
-					quarantine_id: prior.quarantine_id,
-					trigger_lane: prior.trigger_lane,
-					trigger_reason: prior.trigger_reason,
-					run_id: prior.run_id,
-				})
-				: null;
-			this.#state = Object.freeze({
-				quarantined: true,
-				quarantine_id: randomUUID(),
-				trigger_lane: lane.success ? lane.data : null,
-				trigger_reason: trigger,
-				run_id: run.success ? run.data : null,
-				first_trigger: first,
-			});
+		const prior = this.state;
+		if (!trigger) return prior;
+		const lane = laneSchema.safeParse(input?.lane);
+		const run = opaqueId.safeParse(input?.run_id);
+		const path = this.#config.stateFile;
+		const residue = outcome.success ? outcome.data.residue_scan : null;
+		const matched = residue &&
+			(residue.reason === "credential_residue_match" ||
+				residue.matched_hash_count > 0);
+		const credentialedRun = path
+			? ((credentialed || matched) && run.success ? run.data : null)
+			: undefined;
+		const incident = (state) =>
+			quarantineIncident(
+				state,
+				trigger,
+				lane.success ? lane.data : null,
+				run.success ? run.data : null,
+				credentialedRun,
+			);
+		if (!path) {
+			this.#state = incident(prior);
+			return this.#state;
 		}
-		return this.#state;
+		if (this.#writeFailure) return this.#writeFailure;
+		try {
+			return mutateQuarantineState(path, incident);
+		} catch {
+			this.#writeFailure = incident(prior);
+			return this.#writeFailure;
+		}
 	}
 
 	expectedClearanceReview(input) {
@@ -871,9 +1248,13 @@ export class HostQuarantineController {
 			input,
 			invalidClearance.reason,
 		);
-		const state = this.#state;
+		return this.#clearanceReview(clearance, this.state);
+	}
+
+	#clearanceReview(clearance, state) {
 		if (
 			!state.quarantined ||
+			state === this.#readFailure || this.#writeFailure ||
 			state.quarantine_id !== clearance.quarantine_id ||
 			this.#config.approverUserId !== clearance.approver_user_id
 		) throw new Error(invalidClearance.reason);
@@ -893,10 +1274,14 @@ export class HostQuarantineController {
 		};
 	}
 
-	clearQuarantine(clearance) {
+	clearQuarantine(input, policy) {
+		const parsed = clearanceSchema.safeParse(input);
+		if (!parsed.success) return { ...invalidClearance };
+		const clearance = parsed.data;
+		const prior = this.state;
 		let expectedClaim;
 		try {
-			expectedClaim = this.expectedClearanceReview(clearance);
+			expectedClaim = this.#clearanceReview(clearance, prior);
 		} catch {
 			return { ...invalidClearance };
 		}
@@ -929,7 +1314,38 @@ export class HostQuarantineController {
 		if (review.attestation.verdict !== "approve") {
 			return { ...invalidClearance };
 		}
-		this.#state = Object.freeze({ quarantined: false });
+		const path = this.#config.stateFile;
+		if (path) {
+			let revocationUnconfirmed = false;
+			try {
+				const next = mutateQuarantineState(path, (state) => {
+					if (
+						!state.quarantined ||
+						state.quarantine_id !== clearance.quarantine_id
+					) {
+						return null;
+					}
+					if (
+						this.#clearanceReview(clearance, state).brief_digest !==
+							expectedClaim.brief_digest
+					) return null;
+					revocationUnconfirmed = !affectedKeysRevoked(policy, state);
+					return revocationUnconfirmed ? null : openHost;
+				});
+				if (revocationUnconfirmed) {
+					return {
+						ok: false,
+						reason: "affected_key_revocation_unconfirmed",
+					};
+				}
+				if (next === null) return { ...invalidClearance };
+			} catch {
+				this.#writeFailure = prior;
+				return { ok: false, reason: "quarantine_state_write_failed" };
+			}
+		} else {
+			this.#state = openHost;
+		}
 		return { ok: true };
 	}
 }

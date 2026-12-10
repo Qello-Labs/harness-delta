@@ -145,11 +145,18 @@ const capFiles = new Set([
 ]);
 const offlineScript =
 	/^scripts\/tool-update\/(?:assessment|discovery(?:-records|-transport)?|difference-(?:contracts|fixtures|judgment|records|source)|promotion(?:-execution-pins|-gates|-implementation|-records)?|manifest)\.(?:mjs|d\.mts)$/u;
+const offlineExcludedTests = new Set([
+	"tests/tool-update-event-log.test.ts",
+	"tests/tool-update-ops-notification.test.ts",
+	"tests/tool-update-scheduled-discovery.test.ts",
+]);
 const allowlisted = {
 	offline_proposal: (file) =>
 		offlineScript.test(file) ||
 		/^docs\/development\/tool-update-[^/]+\.md$/u.test(file) ||
-		/^tests\/tool-update-[^/]+\.test\.ts$/u.test(file),
+		!offlineExcludedTests.has(file) &&
+			!/^tests\/tool-update-p\d+[a-z]?-[^/]+\.test\.ts$/u.test(file) &&
+			/^tests\/tool-update-[^/]+\.test\.ts$/u.test(file),
 	cap_proposal: (file) =>
 		capFiles.has(file) ||
 		/^tests\/(?:tool-version-[^/]+|source-compatibility[^/]*)\.test\.ts$/u
