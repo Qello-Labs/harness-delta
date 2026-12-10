@@ -34,7 +34,7 @@ skill 설치나 브라우저 작업 준비만으로 관측 권한이 생기지 �
 
 ## 닫힌 일반 window 준비
 
-별도의 [Codex 일반 window 설정](harness-connect.ko.md#codex-일반-window-설정-수집-비활성)(`0.163.0 < v < 0.172.0`)과
+별도의 [Codex 일반 window 설정](harness-connect.ko.md#codex-일반-window-설정-수집-비활성)(`0.163.0 < v < 0.176.0`)과
 [Claude 일반 window 설정](harness-connect.ko.md#claude-일반-window-설정-수집-비활성)(`2.1.306 < v < 2.2.0`)은
 오프라인 검증용으로 구현되었으며, 일반 window 수집은 별도 제품 활성화와 native 검증 전까지
 비활성 상태입니다. 두 경로는 A/B 배정과 아래 launch 지원표 밖의 별도 경로입니다. 설정 저장,

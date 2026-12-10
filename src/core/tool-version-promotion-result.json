@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
   "implementation_scheme": "promotion-implementation-v1",
-  "implementation_digest": "ac988cc481d4095ae888b48b7a361110a2ac35d2022f9778ae5e050f1b475d66",
-  "effective_projection_digest": "4547464f2d7c6878cfd423f956dcdaf2752205c39c860ed766489b5396036197"
+  "implementation_digest": "b05dd4f20a3ac9ee4561d087de9e22691cc271783bffbaeaea97a78b8db062ee",
+  "effective_projection_digest": "2b3cb702fd3559f18c2182bd9fc2fa54bbf06f08f242c5e507fb947d0bce2bf6"
 }

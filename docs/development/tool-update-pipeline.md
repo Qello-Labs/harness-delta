@@ -387,8 +387,8 @@ The v3 schemas add two ordinary root-reference
 policy lanes, `codex-binding-root-window-v1` and `claude-binding-root-window-v1`,
 with historical rule revisions `codex-ordinary-root-window-v1` and
 `claude-ordinary-root-window-v1`. Current schema 11 Codex writers use
-`codex-ordinary-root-window-v2`; frozen v1 records keep their historical rule
-and aren't relabeled. Earlier schemas do not accept the v2 rule.
+`codex-ordinary-root-window-v3`; frozen Codex v1 and v2 records keep their historical
+rules and aren't relabeled. Earlier schemas do not accept the v2 or v3 rule.
 Each covers root only: link, collect and restart,
 `exact_only:false`, depth 0 and one member, with no launch, resume or family lane.
 These finite policy lanes are distinct from exact admission lanes. Static selection
@@ -400,7 +400,7 @@ separate product activation and native acceptance.
 
 The separately delivered Codex bundle/setup uses `source_only` root references,
 not verified root-own usage. Only a separately activated, explicitly active frozen
-window task may use stable `0.163.0 < v < 0.172.0` before per-target deeper
+window task may use stable `0.163.0 < v < 0.176.0` before per-target deeper
 conformance; no exact row is added for a window-only target. This limited exception
 does not cover children, exact support, cap changes or promotion, which retain the
 deeper verification gate. Failed required contracts, contradictions, revocation
