@@ -120,7 +120,7 @@ Saved settings stay on the saved version; see
 [candidate procedure](../validation/codex-ordinary-binding-qualification.md#01660-unqualified-ordinary-candidate).
 
 Select **Ordinary window** to declare an explicit stable Codex version within
-`0.163.0 < v < 0.172.0`, or **Claude Code > Ordinary window** for `2.1.306 < v < 2.2.0`.
+`0.163.0 < v < 0.176.0`, or **Claude Code > Ordinary window** for `2.1.306 < v < 2.2.0`.
 Both closed setups are implemented for offline acceptance with ordinary-window
 collection disabled pending separate product activation and native acceptance.
 Mode transitions require an explicit eligible version and a previewed, applied

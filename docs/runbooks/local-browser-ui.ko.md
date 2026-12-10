@@ -115,7 +115,7 @@ Codex 0.166.0(`codex-binding-01660-direct-family-v1`)을 `productionSourceEviden
 [후보 절차](../validation/codex-ordinary-binding-qualification.ko.md#01660-unqualified-ordinary-candidate)를
 참고하세요.
 
-**일반 window**에서 `0.163.0 < v < 0.172.0` 범위의 안정 Codex 버전을, 또는
+**일반 window**에서 `0.163.0 < v < 0.176.0` 범위의 안정 Codex 버전을, 또는
 **Claude Code > 일반 window**에서 `2.1.306 < v < 2.2.0` 범위의 안정 버전을 명시적으로
 지정할 수 있습니다. 두 닫힌 설정 모두 오프라인 검증용으로 구현되었으며, 일반 window 수집은
 별도 제품 활성화와 native 검증 전까지 비활성 상태입니다. 모드 전환에는 적격 버전 지정과
