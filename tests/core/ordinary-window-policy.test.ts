@@ -22,12 +22,12 @@ describe('ordinary root policy selection', () => {
     ['codex', '0.171.0', true],
     ['codex', '0.171.999', true],
     ['codex', '0.172.0', true],
-    ['codex', '0.175.0', true],
-    ['codex', '0.175.999', true],
-    ['codex', '0.176.0', false],
-    ['codex', '0.176.1', false],
-    ['codex', '0.175.0-rc.1', false],
-    ['codex', '0.175.0+build', false],
+    ['codex', '0.176.0', true],
+    ['codex', '0.176.999', true],
+    ['codex', '0.177.0', false],
+    ['codex', '0.177.1', false],
+    ['codex', '0.176.0-rc.1', false],
+    ['codex', '0.176.0+build', false],
     ['codex', '0.164.0-rc.1', false],
     ['codex', '00.164.0', false],
     ['claude_code', '2.1.306', false],
@@ -50,7 +50,7 @@ describe('ordinary root policy selection', () => {
   });
 
   it('does not manufacture exact rows or reinterpret the legacy binding resolver', () => {
-    expect(resolveSourceCompatibility('codex', '0.175.0', 'codex_binding')).toBeNull();
+    expect(resolveSourceCompatibility('codex', '0.176.0', 'codex_binding')).toBeNull();
     expect(resolveSourceCompatibility('codex', '0.164.0', 'codex_binding')).toBeNull();
     expect(resolveSourceCompatibility('claude_code', '2.1.318', 'claude_binding')).toBeNull();
     expect(resolveSourceCompatibility('codex', '0.166.0', 'codex_binding')).toMatchObject({

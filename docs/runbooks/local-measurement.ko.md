@@ -179,7 +179,7 @@ node dist/cli.js --db ./local.db compatibility invalidate --product codex --vers
 [admission 절차](codex-version-admission.md)를 사용하세요. 별도 승인이 필요한
 수동 검증이며 설치나 수집 중 자동으로 실행되지 않습니다.
 
-독립적인 Codex(`>0.163.0`, `<0.176.0`)와 Claude Code(`>2.1.306`, `<2.2.0`)의 일반 root 참조 창은
+독립적인 Codex(`>0.163.0`, `<0.177.0`)와 Claude Code(`>2.1.306`, `<2.2.0`)의 일반 root 참조 창은
 오프라인 검증용으로 구현되었으며, 일반 창(window) 수집은 별도 제품 활성화와 native 검증
 전까지 비활성 상태입니다. provider·패키지 설정, `source_only`와 `publisher_verified_local_pin`
 검증, finality와 업그레이드·재연결 한계는

@@ -472,7 +472,7 @@ export function writeWindowEmissionControl(capability) {
 		projectRoot,
 		product: "codex",
 		policyId: "codex-binding-root-window-v1",
-		policyRevision: "codex-ordinary-root-window-v3",
+		policyRevision: "codex-ordinary-root-window-v4",
 		evidenceMode: "source_only",
 		state: "active",
 	};

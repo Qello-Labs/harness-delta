@@ -35,7 +35,7 @@ Installing the skill or preparing a browser task does not authorize observation.
 ## Closed ordinary-window preparation
 
 The separate [Codex ordinary-window setup](harness-connect.md#codex-ordinary-window-setup-collection-disabled)
-(`0.163.0 < v < 0.176.0`) and [Claude ordinary-window setup](harness-connect.md#claude-ordinary-window-setup-collection-disabled)
+(`0.163.0 < v < 0.177.0`) and [Claude ordinary-window setup](harness-connect.md#claude-ordinary-window-setup-collection-disabled)
 (`2.1.306 < v < 2.2.0`) are implemented for offline acceptance with ordinary-window
 collection disabled pending separate product activation and native acceptance.
 They are outside A/B assignment and the launch support table below: saving settings,
