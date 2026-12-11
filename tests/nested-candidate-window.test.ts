@@ -87,7 +87,7 @@ function rollout(input = response()) {
   );
 }
 
-test.each(['0.164.0', '0.165.0', '0.166.0', '0.167.0', '0.175.0'])('window projection preserves actual %s version and own response counters', version => {
+test.each(['0.164.0', '0.165.0', '0.166.0', '0.167.0', '0.176.0'])('window projection preserves actual %s version and own response counters', version => {
   const result = project(response(version), scope(), compatibility(version));
   expect(result.kind).toBe('usage');
   if (result.kind !== 'usage') throw new Error('expected_usage');
@@ -118,7 +118,7 @@ test('window rollout projects the unchanged actual header and rejects declaratio
   );
 });
 
-test.each(['0.163.0', '0.176.0', '0.176.1', '0.169.0-beta.1', '0.169.0+build', '0.169', '00.169.0', 'not-a-version'])(
+test.each(['0.163.0', '0.177.0', '0.177.1', '0.169.0-beta.1', '0.169.0+build', '0.169', '00.169.0', 'not-a-version'])(
   'window projection refuses forged out-of-window version %s',
   version => {
     expect(() =>

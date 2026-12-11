@@ -39,6 +39,7 @@ export interface AssessmentLane extends Lane {
     | 'codex-ordinary-root-window-v1'
     | 'codex-ordinary-root-window-v2'
     | 'codex-ordinary-root-window-v3'
+    | 'codex-ordinary-root-window-v4'
     | 'claude-ordinary-root-window-v1';
   readonly declared_scope: {
     readonly max_depth: number | null;

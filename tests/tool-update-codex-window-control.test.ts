@@ -192,7 +192,7 @@ test('the private emission control enables the unchanged metadata hook without g
     projectRoot: f.projectRoot,
     product: 'codex',
     policyId: 'codex-binding-root-window-v1',
-    policyRevision: 'codex-ordinary-root-window-v3',
+    policyRevision: 'codex-ordinary-root-window-v4',
     evidenceMode: 'source_only',
     state: 'active'
   });
@@ -212,7 +212,7 @@ test('the private emission control enables the unchanged metadata hook without g
   expect(control.authority).toBe('none');
 });
 
-test.each(['v1', 'v2'])('the recorder rejects historical %s controls before reading a native source', async revision => {
+test.each(['v1', 'v2', 'v3'])('the recorder rejects historical %s controls before reading a native source', async revision => {
   const f = fixture();
   const directory = join(f.projectRoot, '.harness-delta/window-receipts');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
