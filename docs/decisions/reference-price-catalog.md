@@ -393,16 +393,18 @@ publication commit and its exact-commit CI; actual public-download verification
 is performed after publication and reported separately. This data refresh grants no native admission, counter qualification,
 complete cost, trust promotion or inference.
 
-## December 16 refresh candidate (catalog v6, schema 3)
+## December 16 refresh (catalog v6, schema 3)
 
 The [catalog](../../config/prices/catalogs/reference-catalog-2026-12-16-v6.json)
 has ID `reference-catalog-2026-12-16` and catalog version **6**. It keeps
 **schema 3**, policy `reference-standard-observed-cache-ttl-v3`, matching version
 `exact-catalog-observed-cache-ttl-v3` and arithmetic `decimal160-disjoint-v1`.
-It is an **unpublished candidate**. Bootstrap, online source, defaults, existing
-pins and results don't change. V1 to v5 files, IDs and basis hashes stay as they
-were. See the [candidate notes](../release-notes/reference-prices-2026-12-16-v6.md)
-for capability, local asset identities and remaining publication gates.
+The [reference-prices-2026-12-16-v6 release](https://github.com/Qello-Labs/harness-delta/releases/tag/reference-prices-2026-12-16-v6)
+distributes the manifest and digest-named catalog.
+Bootstrap, online source, defaults, existing pins and results don't change. V1 to v5
+files, IDs and basis hashes stay as they were.
+See the [release notes](../release-notes/reference-prices-2026-12-16-v6.md)
+for capability, reviewed candidate evidence and publication verification.
 
 All rates were checked on **2026-12-16 UTC** against
 [OpenAI pricing](https://developers.openai.com/api/docs/pricing) and
@@ -458,9 +460,17 @@ Claude Fast/Batch and geography, boost, tools/media, subscriptions and discounts
 so it stays outside the catalog. It and other unlisted models such as `gpt-6-cyber`
 give `unknown_model`.
 
-Minimum client capability stays **`catalog-cache-ttl-v3`**; v6 adds no schema or
-contract. This data refresh grants no native admission, counter qualification,
-complete cost, trust promotion or inference.
+Minimum client capability stays **`catalog-cache-ttl-v3`**
+(`c7ee96fc80d3e9046f476200c44b834aae45246e`, merged as
+`62f3841f79bb37c9b3b4e49dc78ce893109063e4`); v6 adds no schema or contract.
+Release asset identities, reviewed candidate commit
+`337386f905ed7892208de3cc20d9dfaafad5cc4a` (merged as
+`e8b0422b810459ef78d3bf172316f5c842ad3f90`) and its
+[passing PR CI](https://github.com/Qello-Labs/harness-delta/actions/runs/49821623814)
+are recorded in the release notes. The GitHub release body identifies the
+publication commit and its exact-commit CI; actual public-download verification
+is performed after publication and reported separately. This data refresh grants
+no native admission, counter qualification, complete cost, trust promotion or inference.
 
 ## Distribution, update and pin
 
