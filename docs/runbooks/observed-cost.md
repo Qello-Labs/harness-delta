@@ -14,7 +14,7 @@ which covers default price-table selection (`ordinary_task_pin`, `frozen_compari
 explicit-table path and remains available for historical estimates.
 
 Under the [v5 release](https://github.com/Qello-Labs/harness-delta/releases/tag/reference-prices-2026-11-25-v5)
-and the unpublished [v6 candidate](reference-price-catalog.md#1-read-the-supplied-catalog),
+and the [v6 release](https://github.com/Qello-Labs/harness-delta/releases/tag/reference-prices-2026-12-16-v6),
 OpenAI cache writes have no rate. Their observed tokens stay in the report, the write
 component is unpriced (`missing_rate`), and partial/reference amounts cover only
 the other priced components. OpenAI requests above 272,000 input tokens still use the short-context
