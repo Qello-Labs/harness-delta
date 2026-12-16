@@ -393,6 +393,75 @@ publication commit and its exact-commit CI; actual public-download verification
 is performed after publication and reported separately. This data refresh grants no native admission, counter qualification,
 complete cost, trust promotion or inference.
 
+## December 16 refresh candidate (catalog v6, schema 3)
+
+The [catalog](../../config/prices/catalogs/reference-catalog-2026-12-16-v6.json)
+has ID `reference-catalog-2026-12-16` and catalog version **6**. It keeps
+**schema 3**, policy `reference-standard-observed-cache-ttl-v3`, matching version
+`exact-catalog-observed-cache-ttl-v3` and arithmetic `decimal160-disjoint-v1`.
+It is an **unpublished candidate**. Bootstrap, online source, defaults, existing
+pins and results don't change. V1 to v5 files, IDs and basis hashes stay as they
+were. See the [candidate notes](../release-notes/reference-prices-2026-12-16-v6.md)
+for capability, local asset identities and remaining publication gates.
+
+All rates were checked on **2026-12-16 UTC** against
+[OpenAI pricing](https://developers.openai.com/api/docs/pricing) and
+[Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing),
+in USD per **1,000,000 tokens**. `omitted` means no rate is in the catalog, not zero.
+
+| Canonical model / whole-request prompt tier | Ordinary input | Cache read | Cache write / Claude 5m | Claude 1h write | Output |
+| --- | --- | --- | --- | --- | --- |
+| `gpt-6.3-astra` (new) | 8 | 0.4 | omitted | n/a | 40 |
+| `gpt-6.2-astra` | 8 | 0.4 | omitted | n/a | 40 |
+| `gpt-6.2-sol` | 2 | 0.1 | omitted | n/a | 10 |
+| `gpt-6-astra` | 10 | 1 | omitted | n/a | 50 |
+| `gpt-6.1-sol` | 2 | 0.1 | omitted | n/a | 10 |
+| `gpt-6.1-terra` | 1 | 0.05 | omitted | n/a | 5 |
+| `gpt-6-luna` | 0.1 | 0.01 | omitted | n/a | 0.5 |
+| `gpt-6-sol` | 2 | 0.2 | omitted | n/a | 10 |
+| `gpt-5.6-sol` (alias `gpt-5.6`), repriced | 5 | 0.5 | omitted | n/a | 30 |
+| `gpt-5.6-terra` | 2 | 0.2 | omitted | n/a | 12 |
+| `gpt-5.6-luna` | 0.2 | 0.02 | omitted | n/a | 1.2 |
+| `gpt-5.6-cyber` | 12.5 | 1.25 | omitted | n/a | 75 |
+| `claude-fable-5-2` (new) | 8 | 0.2 | 10 | 16 | 40 |
+| `claude-fable-5-1` | 10 | 0.25 | 12.5 | 20 | 50 |
+| `claude-mythos-5-1` | 10 | 0.25 | 12.5 | 20 | 50 |
+| `claude-opus-5-5` | 4 | 0.2 | 5 | 8 | 20 |
+| `claude-sonnet-5-5` | 2 | 0.1 | 2.5 | 4 | 10 |
+| `claude-haiku-4-5-20251001` (alias `claude-haiku-4-5`) | 1 | 0.1 | 1.25 | 2 | 5 |
+| `claude-haiku-5-5`, prompt <=100,000 | 0.1 | 0.01 | 0.125 | 0.2 | 0.5 |
+| `claude-haiku-5-5`, prompt >100,000 | 0.5 | 0.05 | 0.625 | 1 | 2.5 |
+
+Two models are new and one row changes. `gpt-6.3-astra` appears in the model list
+that Codex 0.178.0 fetched on 2026-12-16; its literal matches exactly. `claude-fable-5-2` is the Claude API ID and
+alias listed on the [models overview](https://platform.claude.com/docs/en/about-claude/models/overview);
+its cache read is the vendor's 0.025x hit multiplier. Neither gets an alias. The
+Sol promotion that v5 recorded ended on 2026-11-30, so `gpt-5.6-sol` now carries
+its post-promotion Standard rate. The other sixteen rows keep their v5 rates, and
+both retained aliases rest on the earlier identifier evidence.
+
+OpenAI cache writes stay unpriced exactly as in v5: every OpenAI `cache_write`
+rate is omitted, observed write tokens stay stored, and the write component
+reports `missing_rate`/`unpriced_component`. The amount remains partial.
+
+OpenAI long-context billing still isn't distinguished. Requests above 272,000 input
+tokens get the short-context reference rate under the `standard_short` label. For
+`gpt-6.3-astra` the vendor applies long-context rates to the entire request above
+that threshold, so the reference amount can understate such a request's charge.
+Adding a long-context predicate would need its own decision.
+
+Claude 5m/1h write conditions and the Haiku 100,000/100,001 whole-request boundary
+are unchanged. Excluded conditions carry over: OpenAI Fast (formerly Priority)/Ultrafast,
+Flex, Batch, background completion-window discounts, regional/FedRAMP, Private Inference, Cyber long context,
+Claude Fast/Batch and geography, boost, tools/media, subscriptions and discounts.
+`claude-mythos-5-2` has published rates but no Claude API ID on the models overview,
+so it stays outside the catalog. It and other unlisted models such as `gpt-6-cyber`
+give `unknown_model`.
+
+Minimum client capability stays **`catalog-cache-ttl-v3`**; v6 adds no schema or
+contract. This data refresh grants no native admission, counter qualification,
+complete cost, trust promotion or inference.
+
 ## Distribution, update and pin
 
 The bootstrap ships in `dist/catalogs`; a local database retains the last accepted
