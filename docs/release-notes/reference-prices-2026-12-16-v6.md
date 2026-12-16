@@ -34,7 +34,7 @@ V1 to v5 catalog files, IDs, pins and basis hashes stay as they were.
 
 ## Rates, sources and support
 
-The [decision's rate and condition matrix](../decisions/reference-price-catalog.md#december-16-refresh-candidate-catalog-v6-schema-3)
+The [decision's rate and condition matrix](../decisions/reference-price-catalog.md#december-16-refresh-catalog-v6-schema-3)
 lists every released rate in USD per million tokens, checked on 2026-12-16 against official
 OpenAI and Anthropic pricing pages. The catalog has 19 canonical models and the two
 retained aliases, `gpt-5.6` for `gpt-5.6-sol` and `claude-haiku-4-5` for

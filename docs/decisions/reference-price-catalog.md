@@ -393,7 +393,7 @@ publication commit and its exact-commit CI; actual public-download verification
 is performed after publication and reported separately. This data refresh grants no native admission, counter qualification,
 complete cost, trust promotion or inference.
 
-## December 16 refresh candidate (catalog v6, schema 3)
+## December 16 refresh (catalog v6, schema 3)
 
 The [catalog](../../config/prices/catalogs/reference-catalog-2026-12-16-v6.json)
 has ID `reference-catalog-2026-12-16` and catalog version **6**. It keeps
