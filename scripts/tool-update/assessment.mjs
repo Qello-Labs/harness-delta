@@ -129,7 +129,13 @@ const ordinaryLaneRules = [
     profile: 'codex-binding-root-window-v1',
     product: 'codex',
     route: 'codex_binding',
-    revisions: ['codex-ordinary-root-window-v1', 'codex-ordinary-root-window-v2', 'codex-ordinary-root-window-v3', 'codex-ordinary-root-window-v4']
+    revisions: [
+      'codex-ordinary-root-window-v1',
+      'codex-ordinary-root-window-v2',
+      'codex-ordinary-root-window-v3',
+      'codex-ordinary-root-window-v4',
+      'codex-ordinary-root-window-v5'
+    ]
   },
   {
     profile: 'claude-binding-root-window-v1',
@@ -144,6 +150,7 @@ const expandedRuleSchema = z.enum([
   'codex-ordinary-root-window-v2',
   'codex-ordinary-root-window-v3',
   'codex-ordinary-root-window-v4',
+  'codex-ordinary-root-window-v5',
   'claude-ordinary-root-window-v1'
 ]);
 const laneAssessment = (reviewed, ordinary = false) =>
@@ -519,7 +526,8 @@ export const assessmentSchema = z
         (value.schema_version < 11 &&
           (row.rule_revision === 'codex-ordinary-root-window-v2' ||
             row.rule_revision === 'codex-ordinary-root-window-v3' ||
-            row.rule_revision === 'codex-ordinary-root-window-v4')) ||
+            row.rule_revision === 'codex-ordinary-root-window-v4' ||
+            row.rule_revision === 'codex-ordinary-root-window-v5')) ||
         row.topology !== 'root' ||
         !['link', 'collect', 'restart'].includes(row.operation) ||
         row.declared_scope.max_depth !== 0 ||
