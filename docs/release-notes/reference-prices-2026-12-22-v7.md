@@ -1,8 +1,17 @@
 # Reference prices 2026-12-22 v7
 
-Status: **unpublished candidate**. No release or tag exists. Existing published
-assets, bootstrap, online source, defaults, frozen pins, retained inputs and results
-remain unchanged. Publication and any default/pin change need separate authorization.
+Status: published release,
+[reference-prices-2026-12-22-v7](https://github.com/Qello-Labs/harness-delta/releases/tag/reference-prices-2026-12-22-v7).
+Existing published assets, bootstrap, online source, defaults, frozen pins,
+retained inputs and results remain unchanged.
+
+The reviewed candidate is `752397985028305d627786e1b7b91311d1be3af9`, merged in
+PR #158 as `276d27b289300945c1c8de08f58f656fc32da979`, with
+[passing PR CI](https://github.com/Qello-Labs/harness-delta/actions/runs/50987240827).
+The publication commit (the publication-documentation PR's merge) and its
+passing exact-commit CI are identified in the GitHub release body. The actual
+public-download and client-refresh check is performed after publication and
+reported separately; these notes do not claim that check has run.
 
 ## Identity and minimum client
 
@@ -27,8 +36,8 @@ V1 to v6 catalog files, IDs, pins and basis hashes stay as they were.
 
 ## Rates, sources and support
 
-The [decision's rate and condition matrix](../decisions/reference-price-catalog.md#december-22-refresh-candidate-catalog-v7-schema-3)
-lists every rate in USD per million tokens, checked on 2026-12-22 against official
+The [decision's rate and condition matrix](../decisions/reference-price-catalog.md#december-22-refresh-catalog-v7-schema-3)
+lists every released rate in USD per million tokens, checked on 2026-12-22 against official
 OpenAI and Anthropic pricing pages. The catalog has 21 canonical models and the two
 retained aliases, `gpt-5.6` for `gpt-5.6-sol` and `claude-haiku-4-5` for
 `claude-haiku-4-5-20251001`.
@@ -58,7 +67,8 @@ counters, complete cost, trust promotion or inference.
 
 ## Release bytes and validation gates
 
-Local preparation produced these identities. They aren't evidence of a public download:
+The reviewed preparation produced these immutable release identities. Local
+preparation is not evidence of a public download:
 
 | Item | Value |
 | --- | --- |
@@ -88,7 +98,9 @@ node scripts/prepare-price-catalog-release.mjs config/prices/catalogs/reference-
 
 Before publication, reconfirm rates, identifiers and publication-day metadata from
 the official pages, and require independent review and passing exact-commit CI.
-If publication happens on a later UTC day, prepare a new snapshot instead of
-reusing these dates. After authorized publication, download and refresh the
-manifest/artifact in a fresh synthetic database, verify the identities above and
-confirm prior assets are unchanged. Report that public-download check separately.
+The GitHub release body binds the publication commit and CI separately from the
+reviewed candidate above. Publication and any default/pin change require their own
+authorization; publication does not authorize changing defaults or pins. After
+publication, download and refresh the manifest/artifact in a fresh synthetic
+database, verify the identities above and confirm prior assets are unchanged.
+Report that actual public-download check separately.

@@ -472,17 +472,18 @@ publication commit and its exact-commit CI; actual public-download verification
 is performed after publication and reported separately. This data refresh grants
 no native admission, counter qualification, complete cost, trust promotion or inference.
 
-## December 22 refresh candidate (catalog v7, schema 3)
+## December 22 refresh (catalog v7, schema 3)
 
-The unpublished [candidate](../../config/prices/catalogs/reference-catalog-2026-12-22-v7.json)
+The [catalog](../../config/prices/catalogs/reference-catalog-2026-12-22-v7.json)
 has ID `reference-catalog-2026-12-22` and catalog version **7**. It keeps
 **schema 3**, policy `reference-standard-observed-cache-ttl-v3`, matching version
 `exact-catalog-observed-cache-ttl-v3` and arithmetic `decimal160-disjoint-v1`.
-Its proposed tag is `reference-prices-2026-12-22-v7`; local preparation is not
-publication. Bootstrap, online source, defaults, existing pins and results don't
-change. V1 to v6 files, IDs and basis hashes stay as they were.
-See the [candidate release notes](../release-notes/reference-prices-2026-12-22-v7.md)
-for capability, artifact identity and remaining release gates.
+The [reference-prices-2026-12-22-v7 release](https://github.com/Qello-Labs/harness-delta/releases/tag/reference-prices-2026-12-22-v7)
+distributes the manifest and digest-named catalog.
+Bootstrap, online source, defaults, existing pins and results don't change. V1 to v6
+files, IDs and basis hashes stay as they were.
+See the [release notes](../release-notes/reference-prices-2026-12-22-v7.md)
+for capability, reviewed candidate evidence and publication verification.
 
 All rates were checked on **2026-12-22 UTC** against
 [OpenAI pricing](https://developers.openai.com/api/docs/pricing) and
@@ -550,9 +551,14 @@ update. `claude-mythos-5-2` and other unlisted models such as `gpt-6.2-cyber`,
 Minimum client capability stays **`catalog-cache-ttl-v3`**
 (`c7ee96fc80d3e9046f476200c44b834aae45246e`, merged as
 `62f3841f79bb37c9b3b4e49dc78ce893109063e4`); v7 adds no schema or contract.
-Local preparation is not publication, and no release or tag exists yet.
-This data refresh grants no native admission, counter qualification, complete
-cost, trust promotion or inference.
+Release asset identities, reviewed candidate commit
+`752397985028305d627786e1b7b91311d1be3af9` (merged as
+`276d27b289300945c1c8de08f58f656fc32da979`) and its
+[passing PR CI](https://github.com/Qello-Labs/harness-delta/actions/runs/50987240827)
+are recorded in the release notes. The GitHub release body identifies the
+publication commit and its exact-commit CI; actual public-download verification
+is performed after publication and reported separately. This data refresh grants
+no native admission, counter qualification, complete cost, trust promotion or inference.
 
 ## Distribution, update and pin
 
