@@ -472,6 +472,88 @@ publication commit and its exact-commit CI; actual public-download verification
 is performed after publication and reported separately. This data refresh grants
 no native admission, counter qualification, complete cost, trust promotion or inference.
 
+## December 22 refresh candidate (catalog v7, schema 3)
+
+The unpublished [candidate](../../config/prices/catalogs/reference-catalog-2026-12-22-v7.json)
+has ID `reference-catalog-2026-12-22` and catalog version **7**. It keeps
+**schema 3**, policy `reference-standard-observed-cache-ttl-v3`, matching version
+`exact-catalog-observed-cache-ttl-v3` and arithmetic `decimal160-disjoint-v1`.
+Its proposed tag is `reference-prices-2026-12-22-v7`; local preparation is not
+publication. Bootstrap, online source, defaults, existing pins and results don't
+change. V1 to v6 files, IDs and basis hashes stay as they were.
+See the [candidate release notes](../release-notes/reference-prices-2026-12-22-v7.md)
+for capability, artifact identity and remaining release gates.
+
+All rates were checked on **2026-12-22 UTC** against
+[OpenAI pricing](https://developers.openai.com/api/docs/pricing) and
+[Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing),
+in USD per **1,000,000 tokens**. `omitted` means no rate is in the catalog, not zero.
+
+| Canonical model / whole-request prompt tier | Ordinary input | Cache read | Cache write / Claude 5m | Claude 1h write | Output |
+| --- | --- | --- | --- | --- | --- |
+| `gpt-6.3-astra` | 8 | 0.4 | omitted | n/a | 40 |
+| `gpt-6.2-astra` | 8 | 0.4 | omitted | n/a | 40 |
+| `gpt-6.2-sol` | 2 | 0.1 | omitted | n/a | 10 |
+| `gpt-6-astra` | 10 | 1 | omitted | n/a | 50 |
+| `gpt-6.1-sol` | 2 | 0.1 | omitted | n/a | 10 |
+| `gpt-6.1-terra` | 1 | 0.05 | omitted | n/a | 5 |
+| `gpt-6-luna` | 0.1 | 0.01 | omitted | n/a | 0.5 |
+| `gpt-6-sol` | 2 | 0.2 | omitted | n/a | 10 |
+| `gpt-5.6-sol` (alias `gpt-5.6`) | 5 | 0.5 | omitted | n/a | 30 |
+| `gpt-5.6-terra` | 2 | 0.2 | omitted | n/a | 12 |
+| `gpt-5.6-luna` | 0.2 | 0.02 | omitted | n/a | 1.2 |
+| `gpt-5.6-cyber` | 12.5 | 1.25 | omitted | n/a | 75 |
+| `claude-fable-5-2` | 8 | 0.2 | 10 | 16 | 40 |
+| `claude-fable-5-1` | 10 | 0.25 | 12.5 | 20 | 50 |
+| `claude-mythos-5-1` | 10 | 0.25 | 12.5 | 20 | 50 |
+| `claude-opus-5-6` (new) | 4 | 0.2 | 5 | 8 | 20 |
+| `claude-opus-5-5` | 4 | 0.2 | 5 | 8 | 20 |
+| `claude-sonnet-5-6` (new) | 2 | 0.1 | 2.5 | 4 | 10 |
+| `claude-sonnet-5-5` | 2 | 0.1 | 2.5 | 4 | 10 |
+| `claude-haiku-4-5-20251001` (alias `claude-haiku-4-5`) | 1 | 0.1 | 1.25 | 2 | 5 |
+| `claude-haiku-5-5`, prompt <=100,000 | 0.1 | 0.01 | 0.125 | 0.2 | 0.5 |
+| `claude-haiku-5-5`, prompt >100,000 | 0.5 | 0.05 | 0.625 | 1 | 2.5 |
+
+Two general-availability Claude models are new and all nineteen carried v6 rows
+keep their rates. `claude-opus-5-6` and `claude-sonnet-5-6` were released on
+2026-12-21 and are verified as pinned dateless Claude API IDs on the
+[models overview](https://platform.claude.com/docs/en/models/overview),
+[Opus 5.6 overview](https://platform.claude.com/docs/en/models/opus-5-6/overview)
+and [Sonnet 5.6 overview](https://platform.claude.com/docs/en/models/sonnet-5-6/overview).
+Both use Anthropic's 0.05x cache-read multiplier and uniform 1M-context standard
+pricing with no prompt-length tiers. Neither gets an alias, and both retained
+aliases (`gpt-5.6` and `claude-haiku-4-5`) rest on the earlier identifier evidence.
+No vendor effective clock time or timezone is given, so `effective_from` and
+`effective_until` remain null on every row.
+
+OpenAI cache writes stay unpriced exactly as in v5 and v6: every OpenAI
+`cache_write` rate is omitted, observed write tokens stay stored, and the write
+component reports `missing_rate`/`unpriced_component`. The amount remains partial.
+
+OpenAI long-context billing still isn't distinguished. Requests above 272,000 input
+tokens get the short-context reference rate under the `standard_short` label.
+OpenAI's pricing page now states that for models and service tiers with Long rates,
+Long rates apply to all input and output tokens above 272,000 input tokens (including
+cached input), so the short-context reference amount can understate such requests'
+charges. Adding a long-context predicate would need its own decision.
+
+Claude 5m/1h write conditions and the Haiku 100,000/100,001 whole-request boundary
+are unchanged. Excluded conditions carry over: OpenAI Fast/Ultrafast, Flex, Batch,
+background completion-window discounts, regional/FedRAMP, Private Inference, Cyber
+long context, Claude Fast (including Opus 5.6 Fast mode)/Batch and data residency,
+boost, tools/media, subscriptions and discounts. Although Anthropic now documents
+`claude-mythos-5-2` on its model overview, it remains limited availability
+(verification required) and is intentionally excluded from this general-availability
+update. `claude-mythos-5-2` and other unlisted models such as `gpt-6.2-cyber`,
+`gpt-6.3-astra-law` and `gpt-6-cyber` give `unknown_model`.
+
+Minimum client capability stays **`catalog-cache-ttl-v3`**
+(`c7ee96fc80d3e9046f476200c44b834aae45246e`, merged as
+`62f3841f79bb37c9b3b4e49dc78ce893109063e4`); v7 adds no schema or contract.
+Local preparation is not publication, and no release or tag exists yet.
+This data refresh grants no native admission, counter qualification, complete
+cost, trust promotion or inference.
+
 ## Distribution, update and pin
 
 The bootstrap ships in `dist/catalogs`; a local database retains the last accepted

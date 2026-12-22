@@ -13,13 +13,14 @@ which covers default price-table selection (`ordinary_task_pin`, `frozen_compari
 `current_catalog`) without `--price-table`. The procedure below is the advanced
 explicit-table path and remains available for historical estimates.
 
-Under the [v5 release](https://github.com/Qello-Labs/harness-delta/releases/tag/reference-prices-2026-11-25-v5)
-and the [v6 release](https://github.com/Qello-Labs/harness-delta/releases/tag/reference-prices-2026-12-16-v6),
+Under the [v5 release](https://github.com/Qello-Labs/harness-delta/releases/tag/reference-prices-2026-11-25-v5),
+the [v6 release](https://github.com/Qello-Labs/harness-delta/releases/tag/reference-prices-2026-12-16-v6)
+and the unpublished [v7 candidate](reference-price-catalog.md#1-read-the-supplied-catalog),
 OpenAI cache writes have no rate. Their observed tokens stay in the report, the write
 component is unpriced (`missing_rate`), and partial/reference amounts cover only
 the other priced components. OpenAI requests above 272,000 input tokens still use the short-context
 reference rate and can understate the actual long-context charge.
-V5 recorded Sol's promotional rates, which ended on 2026-11-30; v6 carries the
+V5 recorded Sol's promotional rates, which ended on 2026-11-30; v6 and v7 carry the
 post-promotion `gpt-5.6-sol` rates.
 
 ## 1. Select the rate table
