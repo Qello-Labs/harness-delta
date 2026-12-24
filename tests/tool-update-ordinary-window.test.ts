@@ -5,7 +5,7 @@ import { withSourceSnapshot } from '../scripts/tool-update/source-snapshot.mjs';
 import { assessmentRoot, frozenAssessmentFixture, ordinaryAssessmentFixture } from './helpers/tool-update-ordinary-window-fixture.js';
 
 const policies = [
-  ['codex', 'codex_binding', 'codex-binding-root-window-v1', 'codex-ordinary-root-window-v5', '0.163.0', '0.179.0', '0.166.0'],
+  ['codex', 'codex_binding', 'codex-binding-root-window-v1', 'codex-ordinary-root-window-v6', '0.163.0', '0.181.0', '0.166.0'],
   ['claude_code', 'claude_binding', 'claude-binding-root-window-v1', 'claude-ordinary-root-window-v1', '2.1.306', '2.2.0', '2.1.307']
 ] as const;
 
@@ -48,10 +48,10 @@ test.each([
   ['codex', '0.171.0', 'selected_window', 'exact_qualification_required', 'minor'],
   ['codex', '0.171.999', 'selected_window', 'exact_qualification_required', 'minor'],
   ['codex', '0.172.0', 'selected_window', 'exact_qualification_required', 'minor'],
-  ['codex', '0.178.0', 'selected_window', 'exact_qualification_required', 'minor'],
-  ['codex', '0.178.999', 'selected_window', 'exact_qualification_required', 'minor'],
-  ['codex', '0.179.0', 'window_extension_required', 'upper_bound', 'minor'],
-  ['codex', '0.179.1', 'window_extension_required', 'out_of_window', 'minor'],
+  ['codex', '0.180.0', 'selected_window', 'exact_qualification_required', 'minor'],
+  ['codex', '0.180.999', 'selected_window', 'exact_qualification_required', 'minor'],
+  ['codex', '0.181.0', 'window_extension_required', 'upper_bound', 'minor'],
+  ['codex', '0.181.1', 'window_extension_required', 'out_of_window', 'minor'],
   ['codex', '1.0.0', 'window_extension_required', 'out_of_window', 'major'],
   ['claude_code', '2.1.307', 'selected_window', 'exact_qualification_required', 'none'],
   ['claude_code', '2.1.999', 'selected_window', 'exact_qualification_required', 'none'],
@@ -168,7 +168,8 @@ test.each(
     for (const [rule_revision, upper_exclusive] of [
       ['codex-ordinary-root-window-v2', '0.172.0'],
       ['codex-ordinary-root-window-v3', '0.176.0'],
-      ['codex-ordinary-root-window-v4', '0.177.0']
+      ['codex-ordinary-root-window-v4', '0.177.0'],
+      ['codex-ordinary-root-window-v5', '0.179.0']
     ] as const) {
       const historic = {
         ...row,
@@ -181,12 +182,16 @@ test.each(
   }
   for (const changes of [
     ...(writer === 'v3' && product === 'codex'
-      ? ['codex-ordinary-root-window-v2', 'codex-ordinary-root-window-v3', 'codex-ordinary-root-window-v4', 'codex-ordinary-root-window-v5'].map(
-          rule_revision => ({
-            rule_revision,
-            compatibility: { ...row.compatibility, rule_revision }
-          })
-        )
+      ? [
+          'codex-ordinary-root-window-v2',
+          'codex-ordinary-root-window-v3',
+          'codex-ordinary-root-window-v4',
+          'codex-ordinary-root-window-v5',
+          'codex-ordinary-root-window-v6'
+        ].map(rule_revision => ({
+          rule_revision,
+          compatibility: { ...row.compatibility, rule_revision }
+        }))
       : []),
     { product: product === 'codex' ? 'claude_code' : 'codex' },
     { route: 'file' },
